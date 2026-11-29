@@ -1,4 +1,4 @@
-param([string]$Script = (Join-Path $PSScriptRoot '../skills/ai-dev-flow/scripts/status.ps1'), [switch]$Keep)
+﻿param([string]$Script = (Join-Path $PSScriptRoot '../skills/ai-dev-flow/scripts/status.ps1'), [switch]$Keep)
 # status.ps1 的检查：在系统临时目录建几个一次性仓库，对 -Json 和文本输出逐条断言；退出码 0 才算通过。-Keep 保留这些仓库便于查看。
 #   pwsh -NoProfile -File tests/status.tests.ps1
 $ErrorActionPreference = 'Stop'

@@ -8,15 +8,16 @@ param(
     [string]$Model,
     [string]$Effort,
     [switch]$New,
-    [switch]$DryRun
+    [switch]$DryRun,
+    [int]$FreshSeconds = 300
 )
 # 替用户在一个项目里开命令行后台会话（claude --bg），用终端里登录的账号，不用桌面应用的账号。总览替用户开项目会话时用它（portfolio.md 第 4 节）。
 #   -Project  项目文件夹，或 -Config 清单里的项目名
 #   -Prompt   开场指令，默认 /next
 #   -Name     会话名，在 claude agents 里显示、跨会话消息按它找；默认"<项目名> next"
 #   -Config   总览仓库的 projects.json，用来按名字找项目
-#   -Max      在做的会话（不含空闲、已结束的，也不含调用它的会话）达到这个数就不开，默认 3
-#   -Model    传给 claude --bg 的 --model；没给就用清单里这个项目的 model，再没有用清单顶层的 model，都没写就不传
+#   -Max      在做的会话（不含空闲、已结束的，也不含调用它的会话）达到这个数就不开，默认 3；-FreshSeconds（默认 300）秒内刚开的后台会话还没进程号、还没开始忙，也算在做，免得连开几个时漏数
+#   -Model    传给 claude --bg 的 --model；没给就用清单里这个项目的 model，再没有用清单顶层的 model，再没有用清单同目录 models.json 里 orchestrate 的第一个 claudeAgent，都没写就不传
 #   -Effort   传给 --effort（low、medium、high、xhigh、max）；取值顺序同 -Model
 #   -New      项目里有旧会话也新开，只列出旧会话，不动它们；上限照旧。清单里这个项目的 wake 不是 message 时，等于带了 -New（portfolio.md 第 2 节）
 #   -DryRun   只打印会怎么开（含实际用的模型和思考强度），不开
@@ -58,6 +59,15 @@ if ($Config) {
 if ($Config) {
     if (-not $Model -and $manifest.model) { $Model = $manifest.model }
     if (-not $Effort -and $manifest.effort) { $Effort = $manifest.effort }
+    $table = Join-Path ([IO.Path]::GetDirectoryName([IO.Path]::GetFullPath($Config))) 'models.json'
+    if ((-not $Model -or -not $Effort) -and (Test-Path -LiteralPath $table -PathType Leaf)) {
+        try { $parsed = Get-Content -LiteralPath $table -Raw -Encoding UTF8 | ConvertFrom-Json } catch { Fail "读不了 ${table}：$($_.Exception.Message)（修好它，或用 -Model、-Effort 直接给）" }
+        $orch = @($parsed.roles.orchestrate | Where-Object { $_.provider -eq 'claudeAgent' }) | Select-Object -First 1
+        if ($orch) {
+            if (-not $Model -and $orch.model) { $Model = $orch.model }
+            if (-not $Effort -and $orch.effort) { $Effort = $orch.effort }
+        }
+    }
 }
 if ($Effort -and $Effort -notin 'low', 'medium', 'high', 'xhigh', 'max') { Fail "思考强度只能是 low、medium、high、xhigh、max：$Effort" }
 if ($hit -and $hit.session -eq 'desktop') {
@@ -82,7 +92,10 @@ try {
     $errs = [Collections.Generic.List[string]]::new()
     $raw = & $claude agents --json 2>&1 | ForEach-Object { if ($_ -is [Management.Automation.ErrorRecord]) { $errs.Add("$_") } else { $_ } } | Out-String
     if ($LASTEXITCODE) { Fail "claude agents --json 失败：$((@($errs) + $raw.Trim()) -join ' ')" }
-    $sessions = @(@(if ($raw.Trim()) { $raw | ConvertFrom-Json }) | Where-Object { $_.pid })
+    $all = @(if ($raw.Trim()) { $raw | ConvertFrom-Json })
+    $now = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+    $fresh = { param($s) $s.kind -eq 'background' -and $s.startedAt -and ($now - [long]$s.startedAt) -lt $FreshSeconds * 1000 -and $s.state -notin 'done', 'completed', 'failed', 'stopped' }
+    $sessions = @($all | Where-Object { $_.pid -or (& $fresh $_) })
     $inside = { param($s) $s.cwd -and ((Norm $s.cwd) -eq $dir -or (Norm $s.cwd).StartsWith("$dir\", [StringComparison]::OrdinalIgnoreCase)) }
     $here = @($sessions | Where-Object { $_.sessionId -ne $self -and (& $inside $_) })
     if ($here.Count) {
@@ -92,7 +105,7 @@ try {
             exit 3
         }
     }
-    $busy = @($sessions | Where-Object { $_.sessionId -ne $self -and $_.status -ne 'idle' -and $_.state -notin 'done', 'completed', 'failed', 'stopped' })
+    $busy = @($sessions | Where-Object { $_.sessionId -ne $self -and ((& $fresh $_) -or ($_.status -ne 'idle' -and $_.state -notin 'done', 'completed', 'failed', 'stopped')) })
     if ($busy.Count -ge $Max) {
         "在做的会话已有 $($busy.Count) 个（上限 $Max）：$(($busy | ForEach-Object { $_.name }) -join '、')"
         exit 4

@@ -1,4 +1,4 @@
-param([string]$Script = (Join-Path $PSScriptRoot '../skills/ai-dev-flow/scripts/dispatch.ps1'), [switch]$Keep)
+﻿param([string]$Script = (Join-Path $PSScriptRoot '../skills/ai-dev-flow/scripts/dispatch.ps1'), [switch]$Keep)
 # dispatch.ps1 的检查：在系统临时目录建一次性仓库，用假的执行方走重试和审查清理，不调真模型。退出码 0 才算通过。
 #   pwsh -NoProfile -File tests/dispatch.tests.ps1
 $ErrorActionPreference = 'Stop'
@@ -44,6 +44,38 @@ if ($step -match 'timed') { Set-Content -LiteralPath $final -Encoding utf8NoBOM 
 if ($step -match 'notime') { Set-Content -LiteralPath $final -Encoding utf8NoBOM -Value "结论：Pass`n快检用时：不适用"; exit 0 }
 if ($step -match 'passclean') { Set-Content -LiteralPath $final -Encoding utf8NoBOM -Value "结论：Pass`n问题：无"; exit 0 }
 if ($step -match 'fixprob') { Set-Content -LiteralPath $final -Encoding utf8NoBOM -Value "结论：Fix`n问题：P0 ｜ a.ps1:1 ｜ 挂了 ｜ 证；P1 ｜ b.ps1:2 ｜ 错 ｜ 证"; exit 0 }
+if ($step -match '^data-problems-') {
+    $problems = @(
+        'P1 ｜ a.ps1:1 ｜ 勿把 P2 误算成 P0；P0：这里只是正文 ｜ 是 ｜ 证'
+        'P2 ｜ b.ps1:2 ｜ 问题 ｜ 否 ｜ 证据提到 P1; P2 | 这里只是证明'
+        'P2 ｜ c.ps1:3 ｜ 问题 ｜ 未知 ｜ 证'
+    )
+    $problemBlock = if ($step -eq 'data-problems-lines') {
+        "问题：`n" + ($problems -join "`n")
+    } else {
+        '问题：' + $problems[0] + '；' + $problems[1] + '; ' + $problems[2]
+    }
+    Set-Content -LiteralPath $final -Encoding utf8NoBOM -Value "结论：Fix`n$problemBlock`n没覆盖：无"
+    exit 0
+}
+if ($step -eq 'inline-variants') {
+    $line = '问题：P0 ｜ a.ps1:10-20 ｜ 挂了 ｜ 是 ｜ 证；P1 ｜ `b.ps1:30–45` ｜ 错 ｜ 否 ｜ 证；P2 ｜ c.ps1 ｜ 缺测试 ｜ 未知 ｜ 证；R4 ｜ P1 ｜ 提交正文 ｜ 缺改坏验证 ｜ 否 ｜ 证；P2 ｜ d.ps1:L10-L20 ｜ 细节 ｜ 未知 ｜ 证'
+    Set-Content -LiteralPath $final -Encoding utf8NoBOM -Value "结论：Fix`n$line`n没覆盖：无"
+    exit 0
+}
+if ($step -eq 'inline-4col-range') {
+    Set-Content -LiteralPath $final -Encoding utf8NoBOM -Value "结论：Fix`n问题：P0 ｜ a.ps1:1-5 ｜ 挂了 ｜ 证；P1 ｜ b.ps1:10-20 ｜ 错 ｜ 证`n没覆盖：无"
+    exit 0
+}
+if ($step -eq 'inline-false-positive') {
+    $lines = @(
+        'P1 ｜ a.ps1:1 ｜ 应忽略 P0；P2 ｜ 复现见 a.ps1:1 | rg x'
+        'P1 ｜ b.ps1:2 ｜ 失败；P2 | 发生在 12:30 ｜ 是 ｜ 证'
+        'P1 ｜ c.ps1:3 ｜ 失败；P2 | 12:30 ｜ 是 ｜ 证'
+    ) -join "`n"
+    Set-Content -LiteralPath $final -Encoding utf8NoBOM -Value "结论：Fix`n问题：`n$lines`n没覆盖：无"
+    exit 0
+}
 Set-Content -LiteralPath $final -Value done
 exit 0
 '@
@@ -69,6 +101,12 @@ function Run($name, $plan, [string[]]$more = @(), $agent = 'fake') {
     [pscustomobject]@{ Code = $LASTEXITCODE; Out = ($out -join "`n"); Exit = (Get-Content -LiteralPath (Join-Path $runs "$name/exit.json") -Raw | ConvertFrom-Json); Count = [int](Get-Content -LiteralPath $env:FAKE_COUNTER -Raw) }
 }
 function Wt($n) { Join-Path $repo ".agents/worktrees/$n" }
+function Check-BuildBreakPrompt($mode, $prompt) {
+    Check "$mode`: break check required for bugs, core logic and gates" ($prompt.Contains('仅在修 bug、改动核心逻辑（数据读写、鉴权、状态流转、核心计算等）或改门禁本身（verify 脚本、hook、CI）时，必须撤掉修复或改坏一处被测的保证，跑覆盖这一处的测试，确认会变红（改门禁的从 verify 命令确认变红，可以只跑其中相关的那一段）'))
+    Check "$mode`: break check restores changes without rerunning full verify" ($prompt.Contains('用 `git diff --stat` 确认和改坏前一样。不为改坏再跑一遍完整 verify。'))
+    Check "$mode`: non-core changes may skip break check" ($prompt.Contains('普通界面、文案、展示胶水、小配置改动可跳过改坏验证。'))
+    Check "$mode`: commit and reply explain skipped break checks" ($prompt.Contains('非核心改动写"跳过（非核心）"；只改文档写"不适用"') -and $prompt -cmatch '(?m)^跑了：[^\r\n]+；改坏验证结果（或跳过原因）\r?$')
+}
 
 try {
     Write-Config @{ retry400Seconds = @(0, 0) }
@@ -98,12 +136,14 @@ try {
     $prompt = Get-Content -LiteralPath (Join-Path $runs 'builder-default/prompt.md') -Raw
     Check 'builder: new judge tools run on known truth first' ($prompt -match '已知对、已知错各跑一例')
     Check 'builderVerify default: builder runs full verify' ($prompt -match '提交后在本目录运行 `pwsh -NoProfile -File "[^"]*verify-ledger\.ps1" -Command ''echo ok''' -and $prompt -match '跑了：verify 结果' -and $prompt -notmatch '不跑完整的')
+    Check-BuildBreakPrompt 'builderVerify default' $prompt
 
     Write-Config @{ retry400Seconds = @(); builderVerify = 'related' }
     $null = Run 'builder-related' 'ok+commit'
     $prompt = Get-Content -LiteralPath (Join-Path $runs 'builder-related/prompt.md') -Raw
     Check 'builderVerify related: builder skips full verify' ($prompt -match '与改动相关的测试' -and $prompt -match '不跑完整的 `echo ok`' -and $prompt -notmatch '提交后在本目录运行' -and $prompt -match '跑了：构建和相关测试的结果')
     Check 'builderVerify related: break check still required' ($prompt -match '确认会变红')
+    Check-BuildBreakPrompt 'builderVerify related' $prompt
 
     # 执行方换成 Claude：继承来的登录变量只在执行方进程里去掉，env 里配的照样设上；模型从配置读，-Model 优先，没配不传。
     Write-Config @{ retry400Seconds = @() }
@@ -198,6 +238,11 @@ try {
     Check 'review: result recorded' ($r.Exit.ReviewWorktree -eq 'removed' -and $r.Code -eq 0)
     Check 'review: candidate branch untouched' ((git -C $repo rev-parse candidate) -eq $candidateHead)
     Check 'review: footer says where evidence goes' ((Get-Content -LiteralPath (Join-Path $runs 'rev-clean/prompt.md') -Raw) -match 'worktree-files')
+    $prompt = Get-Content -LiteralPath (Join-Path $runs 'rev-clean/prompt.md') -Raw
+    Check 'review: every finding must state whether it occurred in real data' ($prompt -match '(?m)^- .*每条.*标注"真实数据是否出现过（是/否/未知）"')
+    Check 'review: prompt states P0/P1 consequence redline and normal-operation reproducibility' ($prompt.Contains('P0/P1 仅限触及数据破坏、交付错漏、虚假通过、主流程崩溃/长时间卡死/进程泄漏、安全越权或核心主路径不可用，且在正常操作下可复现的问题'))
+    Check 'review: prompt caps extreme edge cases at P2 without blocking merge' ($prompt.Contains('以下情况强制封顶 P2，不得阻断合并：需人工卡毫秒级窗口插队改盘、极窄时序连点乱序、极端外部构造/截断脏文件、绕过前端禁用直接发底层协议，以及仅人造输入才触发且不影响交付的边界。'))
+    Check 'review: reply template has five finding columns' (($prompt -split '\r?\n') -ccontains '问题：无，或每条一行：P级 ｜ 文件:行 ｜ 问题 ｜ 真实数据是否出现过（是/否/未知） ｜ 证明')
 
     $r = Run 'claude-review' 'show' @('-Review', 'candidate') 'claude'
     $seen = Final 'claude-review'
@@ -238,6 +283,16 @@ try {
     Check 'review: Fix verdict and P0/P1/P2 counts recorded in exit.json' ($rFixProb.Exit.Verdict -eq 'Fix' -and $rFixProb.Exit.P0 -eq 1 -and $rFixProb.Exit.P1 -eq 1 -and $rFixProb.Exit.P2 -eq 0)
     $rPassClean = Run 'rev-passclean' 'passclean' @('-Review', 'candidate', '-Item', '73', '-Round', '2')
     Check 'review: Pass verdict and zero counts recorded in exit.json' ($rPassClean.Exit.Verdict -eq 'Pass' -and $rPassClean.Exit.P0 -eq 0 -and $rPassClean.Exit.P1 -eq 0 -and $rPassClean.Exit.P2 -eq 0)
+    foreach ($layout in 'lines', 'inline') {
+        $r = Run "rev-data-$layout" "data-problems-$layout" @('-Review', 'candidate')
+        Check "review: five columns ($layout) count only finding headers" ($r.Code -eq 0 -and $r.Exit.Verdict -eq 'Fix' -and $r.Exit.P0 -eq 0 -and $r.Exit.P1 -eq 1 -and $r.Exit.P2 -eq 2)
+    }
+    $rVar = Run 'rev-inline-variants' 'inline-variants' @('-Review', 'candidate')
+    Check 'review: inline five-column variants (range, backticks, no-line, label, ID) all counted' ($rVar.Code -eq 0 -and $rVar.Exit.Verdict -eq 'Fix' -and $rVar.Exit.P0 -eq 1 -and $rVar.Exit.P1 -eq 2 -and $rVar.Exit.P2 -eq 2)
+    $r4Range = Run 'rev-inline-4col-range' 'inline-4col-range' @('-Review', 'candidate')
+    Check 'review: inline legacy four-column line ranges remain counted' ($r4Range.Code -eq 0 -and $r4Range.Exit.Verdict -eq 'Fix' -and $r4Range.Exit.P0 -eq 1 -and $r4Range.Exit.P1 -eq 1 -and $r4Range.Exit.P2 -eq 0)
+    $rFp = Run 'rev-inline-fp' 'inline-false-positive' @('-Review', 'candidate')
+    Check 'review: inline prose with pipe or timestamp does not inflate counts' ($rFp.Code -eq 0 -and $rFp.Exit.Verdict -eq 'Fix' -and $rFp.Exit.P0 -eq 0 -and $rFp.Exit.P1 -eq 3 -and $rFp.Exit.P2 -eq 0)
 
     Write-Config @{ retry400Seconds = @(); trunkVerify = $true }
     Set-Content -LiteralPath $vl -Encoding utf8NoBOM -Value '{"head":"before","seconds":1}'
@@ -246,6 +301,7 @@ try {
     $reviewPrompt = Get-Content -LiteralPath (Join-Path $runs 'rev-trunk/prompt.md') -Raw
     $null = Run 'build-trunk' 'ok+commit'
     $buildPrompt = Get-Content -LiteralPath (Join-Path $runs 'build-trunk/prompt.md') -Raw
+    Check-BuildBreakPrompt 'trunkVerify' $buildPrompt
     Check 'trunkVerify: selected tests for both roles, no full verify timing, previous timing preserved' ($reviewPrompt -match '只跑项目 AGENTS.md.*对照表按 diff 选出的测试' -and $buildPrompt -match '只跑项目 AGENTS.md.*对照表按 diff 选出的测试' -and $reviewPrompt -match '(?m)^全量：合并后由 trunk-check 跑' -and $reviewPrompt -notmatch '自己运行一次|(?m)^快检用时' -and $reviewPrompt -match '选不出来的改动，改成跑一次 `pwsh -NoProfile -File "[^"]*verify-ledger\.ps1" -Command ''echo ok''`' -and $buildPrompt -match '选不出来的改动，提交后改成运行 `pwsh -NoProfile -File "[^"]*verify-ledger\.ps1" -Command ''echo ok''`' -and $buildPrompt -notmatch '提交后在本目录运行|由审查方在候选 head 上跑一次' -and (Get-Content -LiteralPath $vl -Raw) -ceq $beforeTime)
 
     Write-Config @{ retry400Seconds = @(); keepReviewWorktree = $true }

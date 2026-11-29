@@ -58,12 +58,31 @@ try {
     if (-not (Test-Path -LiteralPath $Table -PathType Leaf)) { Fail "找不到模型设置表：$Table" }
     $raw = Get-Content -LiteralPath $Table -Raw -Encoding UTF8
     $document = [System.Text.Json.JsonDocument]::Parse([string]$raw)
-    try { Test-JsonKeys $document.RootElement '$' } finally { $document.Dispose() }
+    Test-JsonKeys $document.RootElement '$'
     $data = $raw | ConvertFrom-Json -AsHashtable
 } catch { Fail "读取模型设置表失败：$($_.Exception.Message)" }
 $todayDate = if ($Today) { Parse-Date $Today '-Today' } else { (Get-Date).Date }
 if ($data -isnot [Collections.IDictionary] -or $data.roles -isnot [Collections.IDictionary]) { Fail '表缺少 roles 对象' }
 if ($data.version -ne 1) { Fail '表 version 必须为 1' }
+$driverOptions = @{
+    antigravity = 'thought_level'
+    codex = 'reasoningEffort'
+    claudeAgent = 'effort'
+    pi = 'thinking'
+    dsh = ''
+}
+$providerDrivers = @{}
+if ($data.Contains('providerDrivers')) {
+    if ($data.providerDrivers -isnot [Collections.IDictionary]) { Fail 'providerDrivers 必须是对象' }
+    foreach ($provider in $data.providerDrivers.Keys) {
+        if ($provider -isnot [string] -or $provider.Length -eq 0) { Fail 'providerDrivers 的键必须是非空字符串' }
+        $driver = $data.providerDrivers[$provider]
+        if ($driver -isnot [string] -or -not $driverOptions.ContainsKey($driver)) {
+            Fail "providerDrivers.$provider 必须是已知驱动名"
+        }
+        $providerDrivers[$provider] = $driver
+    }
+}
 if ($data.Contains('sameVendorFallback')) {
     if ($data.sameVendorFallback -isnot [array]) { Fail 'sameVendorFallback 必须是字符串数组' }
     foreach ($fallbackRole in $data.sameVendorFallback) {
@@ -78,10 +97,20 @@ $explicitVendors = [Collections.Generic.Dictionary[string,string]]::new([StringC
 foreach ($key in $data.roles.Keys) {
     $candidates = $data.roles[$key]
     if ($candidates -isnot [array]) { Fail "roles.$key 必须是候选数组" }
-    foreach ($c in $candidates) {
+    for ($i = 0; $i -lt $candidates.Count; $i++) {
+        $c = $candidates[$i]
         if ($c -isnot [Collections.IDictionary]) { Fail "roles.$key 候选必须是对象" }
         foreach ($field in 'provider', 'model', 'effort') {
             if (-not (Test-Text $c[$field])) { Fail "roles.$key 候选缺少有效 $field" }
+        }
+        if ($c.Contains('effortOption')) {
+            # ConvertFrom-Json 会将 ISO 时间戳字符串转成日期，取回原始字符串。
+            if ($c.effortOption -is [datetime]) {
+                $c.effortOption = $document.RootElement.GetProperty('roles').GetProperty($key)[$i].GetProperty('effortOption').GetString()
+            }
+            if ($c.effortOption -isnot [string] -or $c.effortOption -match '\s') {
+                Fail "roles.$key 候选 effortOption 必须是无空白字符的字符串，可为空串"
+            }
         }
         if ($c.Contains('vendor')) {
             if (-not (Test-Text $c.vendor)) { Fail "roles.$key 候选 vendor 必须为非空字符串" }
@@ -92,6 +121,7 @@ foreach ($key in $data.roles.Keys) {
         }
     }
 }
+$document.Dispose()
 # 第二遍才解析厂商，保证角色顺序和候选是否写 vendor 都不影响结果。
 foreach ($key in $data.roles.Keys) {
     foreach ($c in $data.roles[$key]) { $c.vendor = Get-Vendor $c.model }
@@ -153,11 +183,19 @@ if ($null -eq $selected) {
     Write-Error ("models.ps1: 角色 $Role 无可用候选" + $(if ($details.Count) { "`n" + ($details -join "`n") } else { '（候选列表为空）' })) -ErrorAction Continue
     exit 3
 }
-$option = switch ($selected.provider) {
-    'codex' { 'reasoningEffort' }
-    'antigravity' { 'thinking_level' }
-    'claudeAgent' { 'effort' }
-    default { '' }
+$option = if ($selected.Contains('effortOption')) {
+    $selected.effortOption
+} elseif ($providerDrivers.ContainsKey($selected.provider)) {
+    $driverOptions[$providerDrivers[$selected.provider]]
+} elseif ($driverOptions.ContainsKey($selected.provider)) {
+    $driverOptions[$selected.provider]
+} else {
+    switch ($selected.vendor) {
+        'google' { 'thought_level' }
+        'openai' { 'reasoningEffort' }
+        'anthropic' { 'effort' }
+        default { '' }
+    }
 }
 if ($Json) {
     [ordered]@{ Role = $Role; Provider = $selected.provider; Model = $selected.model; Vendor = $selected.vendor; Effort = $selected.effort; EffortOption = $option; SameVendorFallback = $sameVendorFallback; Skipped = @($skipped.ToArray()) } | ConvertTo-Json -Depth 6

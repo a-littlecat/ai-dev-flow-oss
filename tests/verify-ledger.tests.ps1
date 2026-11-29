@@ -64,6 +64,30 @@ try {
     $c = Run $repo @('-Check', '-For', 'ci', '-Json')
     $j = ($c.Out -join "`n") | ConvertFrom-Json
     Check 'record: a result from elsewhere goes into the ledger' ($c.Code -eq 0 -and $j.entry.seconds -eq 42 -and $j.entry.where -eq 'CI' -and $j.last.command -eq 'ci')
+
+    $previousTrunkNow = $env:AI_DEV_FLOW_TRUNK_NOW
+    try {
+        $env:AI_DEV_FLOW_TRUNK_NOW = '2020-01-02T03:04:00'
+        $r = Run $repo @('-Record', '-Result', 'green', '-For', 'test clock')
+        $entry = Get-Content -LiteralPath $ledger -Tail 1 | ConvertFrom-Json
+        Check 'record uses the injected trunk time' ($r.Code -eq 0 -and $entry.time -ceq '2020-01-02 03:04')
+
+        foreach ($value in @('not-a-date', '', '   ', $null)) {
+            $caseName = if ($null -eq $value) { 'unset' } else { "value '$value'" }
+            $command = "test clock fallback for $caseName"
+            $env:AI_DEV_FLOW_TRUNK_NOW = $value
+            $before = Get-Date
+            $r = Run $repo @('-Record', '-Result', 'green', '-For', $command)
+            $after = Get-Date
+            $entry = Get-Content -LiteralPath $ledger -Tail 1 | ConvertFrom-Json
+            $recorded = [datetime]::MinValue
+            $validTime = [datetime]::TryParseExact($entry.time, 'yyyy-MM-dd HH:mm', $null, [Globalization.DateTimeStyles]::None, [ref]$recorded)
+            $earliest = $before.Date.AddHours($before.Hour).AddMinutes($before.Minute)
+            Check "record uses wall time for trunk time $caseName" ($r.Code -eq 0 -and $entry.command -ceq $command -and $validTime -and $recorded -ge $earliest -and $recorded -le $after)
+        }
+    }
+    finally { $env:AI_DEV_FLOW_TRUNK_NOW = $previousTrunkNow }
+
     Check 'check without -For: refused (exit 2)' ((Run $repo @('-Check')).Code -eq 2)
     Set-Content -LiteralPath (Join-Path $repo 'a.txt') -Encoding utf8NoBOM -Value 'narrow'
     G -C $repo commit -q -am narrow

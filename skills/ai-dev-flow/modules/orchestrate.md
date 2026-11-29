@@ -26,8 +26,7 @@
   - 目标、先读哪些文件、完成标准；
   - 边界情况和口径：你先想一遍写进完成标准，不留给执行方猜，也不写实现提示。只写正常使用会碰到的情况；高风险的（派活和合并关口、隔离、鉴权、数据迁移、写入器）另附一份**要拦住的反例清单**，每条写具体输入和应有结果（路径大小写和 `..`、符号链接和 junction、空值和空环境变量、参数缩写、换个入口绕过）；
   - 不加没人要的功能：用户写错能直接报错的，不做自动推断；
-  - 改了别的代码在用的参数或格式：搜出全部调用方，跑它们的测试；
-  - 按 `build.md` 证明；边界（不 push、不合并、不改队列、方向性选择不自己定）；
+  - 按 `build.md` 做和证明（含改了被调用的参数/格式时搜全部调用方跑测试）；边界（不 push、不合并、不改队列、方向性选择不自己定）；
   - 每条写下的事实先用命令确认，确认不了写"未查到"；临时文件放系统临时目录，结束时只留已提交的改动；
   - 结束回复只写三行（结果 / 跑了 / 风险），加提交正文草稿。
 - 队列、计划、`LESSONS.md` 只由你维护，执行方把要同步的写进回复。
@@ -39,14 +38,15 @@
 
 谁写、谁审、谁编排只记在总览 `<总览>/models.json` 一处（格式见 `templates/models.example.json`）：每个角色一列有序候选（provider、model、强度），`disabled` 写停用到哪天。
 
+- `providerDrivers` 可将自定义 provider 实例名映射到驱动名。候选也可用 `effortOption` 覆盖驱动参数名，空串表示省略强度参数。这两个字段只影响 `EffortOption`，跨厂商审查仍按 `vendor` 判定。
 - 派前查：`pwsh -NoProfile -File <skill>/scripts/models.ps1 -Role <角色> -Config <总览>/projects.json [-Writer <写方模型>] [-Json]`。审查带 `-Writer`，脚本跳过同厂商的候选。退出 3 是候选全被跳过，告诉用户，不自己挑；退出 2 是表写错了。
-- 角色：`orchestrate`、`build-backend`、`build-frontend`、`mechanical`、`review`、`review-high-risk`。
-- 用户说"后端全给某个模型""某个模型停到周五"这类，只改表里那一行，在总览 `decisions.md` 记一条。看不到总览的会话写进总览的 `docs/requests.md`。
+- 角色：`orchestrate`、`build-backend`、`build-frontend`、`mechanical`、`review`、`review-high-risk`、`council`（可选，多模型会诊用；`models.ps1` 只返回单席，会诊直接读 `models.json` 过滤 `disabled` 后按厂商各取 1 名，`direction.md` 第 4 节）。
+- 用户说"后端全给 Sol""Hydrogen 停到周五"这类，只改表里那一行，在总览 `decisions.md` 记一条。看不到总览的会话写进总览的 `docs/requests.md`。
 - 某家额度用完、表里候选派不出去时，按表里的下一个，不靠记忆换。
 
 ## 4. 接力
 
-执行方完成后：核对（回复是自述，亲自看 head 和产物）→ 发起审查（`verify.md`）→ 要修的交回原执行方（续上它的上下文，或在同一分支再派）→ 合并（`land.md`）→ 更新队列 → 三行汇报 → 有空位就补下一项。
+执行方完成后：核对（回复是自述，亲自看 head 和产物）→ 发起审查（`verify.md`）→ 要修的交回原执行方（续上它的上下文，或在同一分支再派）→ 合并（`land.md`）→ 更新队列 → 按 `SKILL.md` 第 6 节跟用户沟通 → 有空位就补下一项。
 
 ## 5. 关联项目
 

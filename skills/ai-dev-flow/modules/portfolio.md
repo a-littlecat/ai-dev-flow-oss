@@ -29,15 +29,15 @@
 ```
 
 - `name`、`path`、`status`（推进中 / 维护 / 暂停）必填；`trunk` 不写用主检出当前分支；队列默认 `docs/queue.md`。
-- `wake`（`new` 新开 / `message` 有会话就发消息，默认 `new`）、`session`（`cli` / `desktop`，默认 `cli`）、`model`、`effort` 给 `launch.ps1` 用（`hosts.md`）。
-- `trunkVerify`、`trunkSetup` 开合并后后台全量（`harness.md` 第 2 节第 2 条）；暂停的项目不跑。清单顶层可调 `trunkIdleMinutes`（默认 30）、`trunkNightWindow`（默认 `"02:00-06:00"`）、`trunkMaxAgeHours`（默认 24）、`trunkParallel`、`trunkCpuThreshold`（默认 75）、`trunkTimeoutSeconds`（默认 1800）。项目全量的环境里有 `AI_DEV_FLOW_TRUNK=1`、`AI_DEV_FLOW_TRUNK_PARALLEL=<n>`，机器忙时另有 `AI_DEV_FLOW_MACHINE_BUSY=1`，项目的测试可据此调并行和超时。
+- `wake`（`new` 新开 / `message` 有会话就发消息，默认 `new`）、`session`（`cli` / `desktop`，默认 `cli`）、`model`、`effort` 管怎么开项目会话（`hosts.md`）。
+- `trunkVerify`、`trunkSetup` 开合并后后台全量（`harness.md` 第 2 节第 2 条）；暂停的项目不跑。清单顶层可调 `trunkIdleMinutes`（默认 30）、`trunkNightWindow`（默认 `"02:00-06:00"`）、`trunkMaxAgeHours`（默认 24）、`trunkParallel`、`trunkCpuThreshold`（默认 75）、`trunkTimeoutSeconds`（默认 1800）、`trunkMinFreeMemGB`（默认 4，单位 GiB，支持项目级覆盖，0 禁用对应门槛）。项目全量的环境里有 `AI_DEV_FLOW_TRUNK=1`、`AI_DEV_FLOW_TRUNK_PARALLEL=<n>`，机器忙时另有 `AI_DEV_FLOW_MACHINE_BUSY=1`，项目的测试可据此调并行和超时。
 - 信任等级不写在清单里，脚本从项目 `AGENTS.md` 读。
 - 推进中的项目有上限（`INTENT.md`，默认 4）；新开、暂停、恢复都在 `decisions.md` 记一条。
 
 ## 3. 收状态和转达
 
-- 收状态用脚本，不挨个进项目读 git log：`pwsh -NoProfile -File <skill>/scripts/status.ps1 -Config <总览>/projects.json [-All] [-Json] [-Project '<名字>']`。它列出每个项目的新提交、队列各状态、待用户和待放行的每一条、新决定、主干全量红、快检太慢、可能停滞、该清理的分支，只读。你按它的结果说，不猜会话还在不在跑。
-- **跨项目的决定**写进受影响项目的 `docs/requests.md`（一个 `## <日期> <主题>` 小节：现象、决定、请求，状态"待转"），单独提交，再叫醒那个项目：清单写 `wake: message` 且有会话的发消息，没有的用 `launch.ps1` 开一个，开场只发 `/next`（具体做法见 `hosts.md`）。消息第一行写"来自 <项目> 会话"。
+- 收状态用脚本，不挨个进项目读 git log：`pwsh -NoProfile -File <skill>/scripts/status.ps1 -Config <总览>/projects.json [-All] [-Json] [-Project '<名字>']`。它列出每个项目的新提交、队列各状态、待用户和待放行的每一条、新决定、主干全量红、快检太慢、可能停滞、该清理的分支，只读。以脚本结果为事实依据，转述给用户时按 `SKILL.md` 第 6 节翻译成大白话（重点讲各项目进展和需要用户决定的事，不直接复述分支、worktree、信任等级、Seen 等脚本原始输出），不猜会话还在不在跑。
+- **跨项目的决定**写进受影响项目的 `docs/requests.md`（一个 `## <日期> <主题>` 小节：现象、决定、请求，状态"待转"），单独提交，再叫醒那个项目：清单写 `wake: message` 且有会话的发消息，没有的新开一个，开场只发 `/next`（在 T3 里和在终端里开法不同，见 `hosts.md`）。消息第一行写"来自 <项目> 会话"。
 - 用户的批准和答复不由你转：告诉用户去哪个会话说。
 - 项目往 ai-dev-flow 提请求（某条教训换项目也会犯、用户定了一条全项目都照做的规矩）：照上面的格式写进 ai-dev-flow 仓库的 `docs/requests.md`，只改这一个文件、单独提交，不写项目名和本机路径；再叫醒 ai-dev-flow 的会话（有就发一句"请求单新加了一节"，没有就等它下次开工）。
 

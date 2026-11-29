@@ -1,4 +1,4 @@
-param([string]$Script = (Join-Path $PSScriptRoot '../skills/ai-dev-flow/scripts/launch.ps1'), [switch]$Keep)
+﻿param([string]$Script = (Join-Path $PSScriptRoot '../skills/ai-dev-flow/scripts/launch.ps1'), [switch]$Keep)
 # launch.ps1 的检查：用假的 claude 命令（记下收到的参数、目录和环境），断言什么时候开、什么时候不开、开的时候带了什么；退出码 0 才算通过。-Keep 保留临时目录便于查看。
 #   pwsh -NoProfile -File tests/launch.tests.ps1
 $ErrorActionPreference = 'Stop'
@@ -95,6 +95,18 @@ try {
     $r = Run @('-Project', $projA, '-Max', '4')
     Check 'idle and finished sessions do not count toward the cap' ($r.Code -eq 0)
 
+    $ms = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+    function Bg($cwd, $name, $ageSeconds, $status = 'idle') { $o = S $cwd $status $null $name ([guid]::NewGuid().ToString()) $null; $o.kind = 'background'; $o.startedAt = $ms - $ageSeconds * 1000; $o }
+    Agents @((Bg $projB 'n1' 5), (Bg $root 'n2' 20), (Bg $root 'n3' 40))
+    $r = Run @('-Project', $projA)
+    Check 'background sessions launched moments ago (no pid, idle) count toward the cap' ($r.Code -eq 4 -and $r.Text -match '3 个' -and -not $r.Log)
+    Agents @((Bg $projA 'just-now' 5))
+    $r = Run @('-Project', $projA)
+    Check 'a background session launched moments ago in the project counts as existing' ($r.Code -eq 3 -and $r.Text -match 'just-now' -and -not $r.Log)
+    Agents @((Bg $projB 'o1' 900), (Bg $root 'o2' 900), (Bg $root 'o3' 900))
+    $r = Run @('-Project', $projA)
+    Check 'background sessions without a pid started long ago do not count' ($r.Code -eq 0)
+
     Agents @()
     $r = Run @('-Project', $projA)
     Check 'launch: exit 0, last line names id and session' ($r.Code -eq 0 -and $r.Out[-1] -eq 'launched abc12345 项目 A next')
@@ -127,6 +139,23 @@ try {
     Check 'desktop exit 5 with nothing set says default' ($r.Code -eq 5 -and $r.Text -match '模型 用默认' -and $r.Text -match '思考强度 用默认')
     $r = Run @('-Project', '覆盖', '-Config', $cfg2, '-DryRun')
     Check 'dry run prints the model and effort it would use' ($r.Code -eq 0 -and $r.Text -match '(?m)^model: sonnet$' -and $r.Text -match '(?m)^effort: high$' -and $r.Text -match '--model sonnet --effort high' -and -not $r.Log)
+
+    $hq = Join-Path $root 'hq'
+    $null = New-Item -ItemType Directory -Force -Path $hq
+    @{ projects = @(@{ name = '表默认'; path = $projA }, @{ name = '表覆盖'; path = $projB; effort = 'high' }) } | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $hq 'projects.json') -Encoding UTF8
+    @{ version = 1; roles = @{ orchestrate = @(@{ provider = 'codex'; model = 'sol'; effort = 'high' }, @{ provider = 'claudeAgent'; model = 'claude-x'; effort = 'medium' }) } } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $hq 'models.json') -Encoding UTF8
+    $r = Run @('-Project', '表默认', '-Config', (Join-Path $hq 'projects.json'))
+    Check 'nothing in the list: model and effort from the first claudeAgent in models.json orchestrate' ($r.Code -eq 0 -and $r.Log[1] -eq 'args=--bg|--name|表默认 next|--model|claude-x|--effort|medium|/next')
+    $r = Run @('-Project', '表覆盖', '-Config', (Join-Path $hq 'projects.json'))
+    Check 'the list''s effort wins over models.json; model still from models.json' ($r.Code -eq 0 -and $r.Log[1] -eq 'args=--bg|--name|表覆盖 next|--model|claude-x|--effort|high|/next')
+    '{"roles":{}}' | Set-Content -LiteralPath (Join-Path $hq 'models.json') -Encoding UTF8
+    $r = Run @('-Project', '表默认', '-Config', (Join-Path $hq 'projects.json'))
+    Check 'models.json without an orchestrate claudeAgent: launches, passes neither' ($r.Code -eq 0 -and $r.Log[1] -eq 'args=--bg|--name|表默认 next|/next')
+    '{"roles":' | Set-Content -LiteralPath (Join-Path $hq 'models.json') -Encoding UTF8
+    $r = Run @('-Project', '表默认', '-Config', (Join-Path $hq 'projects.json'))
+    Check 'unreadable models.json: exit 1 naming the file and the way out, nothing launched' ($r.Code -eq 1 -and $r.Text -match 'models\.json' -and $r.Text -match '-Model' -and -not $r.Log)
+    $r = Run @('-Project', '表默认', '-Config', (Join-Path $hq 'projects.json'), '-Model', 'm', '-Effort', 'low')
+    Check 'unreadable models.json is not read when the command line gives both' ($r.Code -eq 0 -and $r.Log[1] -eq 'args=--bg|--name|表默认 next|--model|m|--effort|low|/next')
 
     $r = Run @('-Project', $projA, '-DryRun')
     Check 'dry run with nothing set: says neither is passed' ($r.Code -eq 0 -and $r.Text -match '(?m)^model: 不传' -and $r.Text -match '(?m)^effort: 不传' -and $r.Text -notmatch '--model|--effort')

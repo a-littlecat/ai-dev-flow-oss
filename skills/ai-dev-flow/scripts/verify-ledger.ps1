@@ -77,7 +77,11 @@ function Add-Entry($e) {
     "记账：树 $($tree.Substring(0, 12)) $($e.result)$(if ($null -ne $e.seconds) { "，$($e.seconds) 秒" })（$($e.where)）"
 }
 function Show($e) { "树 $($tree.Substring(0, 12)) 已绿：$($e.time) 在 $($e.where) 跑过$(if ($null -ne $e.seconds) { "，用时：$($e.seconds) 秒" })（提交 $("$($e.commit)".Substring(0, [Math]::Min(7, "$($e.commit)".Length)))）" }
-function New-Entry([string]$r, $sec, [string]$w) { [ordered]@{ tree = $tree; command = $For; result = $r; seconds = $sec; where = $w; commit = $commit; time = (Get-Date).ToString('yyyy-MM-dd HH:mm') } }
+function New-Entry([string]$r, $sec, [string]$w) {
+    $time = [datetime]::MinValue
+    if (-not [datetime]::TryParse($env:AI_DEV_FLOW_TRUNK_NOW, [ref]$time)) { $time = Get-Date }
+    [ordered]@{ tree = $tree; command = $For; result = $r; seconds = $sec; where = $w; commit = $commit; time = $time.ToString('yyyy-MM-dd HH:mm') }
+}
 
 if ($Check) {
     $g = Get-Green $tree

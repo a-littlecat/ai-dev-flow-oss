@@ -1,4 +1,4 @@
-param(
+﻿param(
     [string]$ModelsScript = (Join-Path $PSScriptRoot '../skills/ai-dev-flow/scripts/models.ps1'),
     [switch]$Keep
 )
@@ -36,7 +36,7 @@ try {
     Check 'preferred and JSON fields' ($code -eq 0 -and $result.Role -eq 'review' -and $result.Provider -eq 'codex' -and $result.Model -eq 'gpt-6.1-sol' -and $result.Vendor -eq 'openai' -and $result.Effort -eq 'high' -and $result.EffortOption -eq 'reasoningEffort' -and $result.Skipped -is [array] -and $result.Skipped.Count -eq 0)
     $d.disabled['gpt-6.1-sol'] = @{ until = '2026-11-20'; reason = '维护' }; Save $d
     Run @('-Json')
-    Check 'until inclusive selects fallback' ($code -eq 0 -and $result.Model -eq 'gemini-4-argon' -and $result.EffortOption -eq 'thinking_level' -and $result.Skipped[0].Model -eq 'gpt-6.1-sol' -and $result.Skipped[0].Reason -match '停用')
+    Check 'until inclusive selects fallback' ($code -eq 0 -and $result.Model -eq 'gemini-4-argon' -and $result.EffortOption -ceq 'thought_level' -and $result.Skipped[0].Model -eq 'gpt-6.1-sol' -and $result.Skipped[0].Reason -match '停用')
     Run @('-Today', '2026-11-21', '-Json')
     Check 'next day restored' ($code -eq 0 -and $result.Model -eq 'gpt-6.1-sol')
     $d.disabled['gpt-6.1-sol'] = @{}; Save $d
@@ -49,13 +49,57 @@ try {
     Check 'unlisted writer prefix inferred' ($code -eq 0 -and $result.Model -eq 'gemini-4-argon')
     $d.roles.review[0] = @{ provider = 'antigravity'; model = 'claude-opus-5-5'; effort = 'high' }; Save $d
     Run @('-Json')
-    Check 'vendor follows model not provider' ($code -eq 0 -and $result.Vendor -eq 'anthropic')
+    Check 'antigravity claude uses driver option and anthropic vendor' ($code -eq 0 -and $result.Vendor -eq 'anthropic' -and $result.EffortOption -ceq 'thought_level')
     Run @('-Writer', 'claude-unlisted', '-Json')
-    Check 'antigravity claude same vendor skipped' ($code -eq 0 -and $result.Model -eq 'gemini-4-argon')
-    foreach ($pair in @(@('claudeAgent','claude-test','effort'), @('dsh','dsh',''), @('custom','deepseek-test',''))) {
-        $d.roles.review = @(@{ provider=$pair[0]; model=$pair[1]; effort='default' }); Save $d
+    Check 'antigravity claude same vendor skipped' ($code -eq 0 -and $result.Model -eq 'gemini-4-argon' -and $result.Skipped[0].Reason -match '同厂商：anthropic')
+    $d.roles.review[0].provider = 'CUSTOM-AGY'
+    $d.providerDrivers = @{ 'custom-agy' = 'Antigravity' }; Save $d
+    Run @('-Json')
+    Check 'custom provider and driver lookup ignore case' ($code -eq 0 -and $result.Provider -ceq 'CUSTOM-AGY' -and $result.Vendor -eq 'anthropic' -and $result.EffortOption -ceq 'thought_level')
+    Run @('-Writer', 'claude-unlisted', '-Json')
+    Check 'mapped provider keeps same vendor skip' ($code -eq 0 -and $result.Model -eq 'gemini-4-argon' -and $result.Skipped[0].Reason -match '同厂商：anthropic')
+    $d.roles.review[0].provider = 'antigravity'
+    $d.providerDrivers = @{ antigravity = 'codex' }; Save $d
+    Run @('-Json')
+    Check 'providerDrivers wins over built-in provider and vendor' ($code -eq 0 -and $result.Vendor -eq 'anthropic' -and $result.EffortOption -ceq 'reasoningEffort')
+    foreach ($option in 'thinking', '') {
+        $d.roles.review[0].effortOption = $option; Save $d
         Run @('-Json')
-        Check "effort mapping $($pair[0])" ($code -eq 0 -and $result.EffortOption -ceq $pair[2])
+        Check "candidate effortOption overrides all defaults (value='$option')" ($code -eq 0 -and $result.Vendor -eq 'anthropic' -and $result.EffortOption -ceq $option)
+    }
+    $d.roles.review[0].effortOption = '2026-11-27T00:00:00Z'; Save $d
+    Run @('-Json')
+    Check 'effortOption keeps timestamp-like strings verbatim' ($code -eq 0 -and $output -match '"EffortOption": "2026-11-27T00:00:00Z"')
+    $d = Fresh
+    foreach ($invalid in @($null, 42, $false, @('thinking'), @{ name='thinking' }, '   ', 'thought level', "thought`tlevel")) {
+        $d.roles.review[1].effortOption = $invalid; Save $d; Run
+        Check 'invalid effortOption in unselected fallback exits 2' ($code -eq 2 -and $output -match 'effortOption')
+    }
+    foreach ($invalid in @($null, 'antigravity', @(), @{ unused=42 }, @{ unused='' }, @{ unused='unknown' }, @{ ''='pi' })) {
+        $d = Fresh; $d.providerDrivers = $invalid; Save $d; Run
+        Check 'invalid providerDrivers including unused mappings exits 2' ($code -eq 2 -and $output -match 'providerDrivers')
+    }
+    $raw = '{"version":1,"roles":{"review":[]},"providerDrivers":{"custom-agy":"antigravity","CUSTOM-AGY":"pi"}}'
+    Set-Content -LiteralPath $table -Value $raw -Encoding utf8NoBOM
+    Run
+    Check 'case variant duplicate providerDrivers keys rejected' ($code -eq 2 -and $output -match '重复键.*providerDrivers')
+    $d = Fresh
+    foreach ($case in @(
+        @{ provider='claudeAgent'; model='claude-test'; option='effort' },
+        @{ provider='custom-agy'; model='gemini-4-neon'; option='thought_level' },
+        @{ provider='custom'; model='gpt-6.2-sol'; option='reasoningEffort' },
+        @{ provider='custom'; model='claude-opus-5-5'; option='effort' },
+        @{ provider='PI'; model='claude-opus-5-5'; option='thinking' },
+        @{ provider='dsh'; model='gpt-6.2-sol'; option='' },
+        @{ provider='custom'; model='deepseek-test'; option=''; vendor='custom-vendor' },
+        @{ provider='codex'; model='gpt-6.2-sol'; option='reasoningEffort'; vendor='Google' },
+        @{ provider='Antigravity'; model='gemini-4-neon'; option='thought_level'; vendor='custom-vendor' }
+    )) {
+        $candidate = @{ provider=$case.provider; model=$case.model; effort='default' }
+        if ($case.ContainsKey('vendor')) { $candidate.vendor = $case.vendor }
+        $d.roles.review = @($candidate); Save $d
+        Run @('-Json')
+        Check "effort mapping $($case.provider) / $($case.model) / $($case.vendor)" ($code -eq 0 -and $result.Provider -ceq $case.provider -and $result.EffortOption -ceq $case.option)
     }
     $d.roles.review = @(@{ provider='custom'; model='custom-model'; effort='high'; vendor='custom-vendor' }); Save $d
     Run @('-Json')

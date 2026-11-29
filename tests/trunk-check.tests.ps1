@@ -1,4 +1,4 @@
-param([string]$Script = (Join-Path $PSScriptRoot '../skills/ai-dev-flow/scripts/trunk-check.ps1'), [switch]$Keep, [switch]$Q85Only)
+﻿param([string]$Script = (Join-Path $PSScriptRoot '../skills/ai-dev-flow/scripts/trunk-check.ps1'), [switch]$Keep, [switch]$Q85Only)
 # trunk-check.ps1 的检查：在系统临时目录建项目和清单，用真实 git/worktree ，
 # 断言本地调度、锁、快检让路、本机环境。退出码 0 才算通过。
 #   pwsh -NoProfile -File tests/trunk-check.tests.ps1
@@ -15,6 +15,18 @@ $PwshExe = (Get-Command pwsh -CommandType Application | Select-Object -First 1).
 $inProcPwshDef = @'
 # Run 在同一个进程的 runspace 里执行；忙进程夹具模拟另一个会话，而非这个宿主的子进程。
 function Get-CimInstance {
+    if ($env:Q103_FREE_MEMORY) {
+        switch ($args[0]) {
+            Win32_OperatingSystem {
+                if ($env:Q103_FREE_MEMORY -eq 'error') { throw 'WMI unavailable' }
+                if ($env:Q103_FREE_MEMORY -ne 'empty') {
+                    [pscustomobject]@{ FreePhysicalMemory = [double]$env:Q103_FREE_MEMORY }
+                }
+            }
+            Win32_PerfFormattedData_PerfOS_Processor { [pscustomobject]@{ PercentProcessorTime = 0 } }
+        }
+        return
+    }
     if ($env:Q85_FALLBACK_BUSY -and (Test-Path $env:Q85_FALLBACK_BUSY)) {
         [pscustomobject]@{ ProcessId=900001; ParentProcessId=0; CommandLine="pwsh $env:AI_DEV_FLOW_BUSY_MARK" }
         return
@@ -123,7 +135,7 @@ $source79 = Get-Content -LiteralPath $Script -Raw
 $tokens79 = $null; $errors79 = $null
 $ast79 = [Management.Automation.Language.Parser]::ParseInput($source79, [ref]$tokens79, [ref]$errors79)
 Check 'Q79 script parses' (-not $errors79.Count)
-foreach ($name79 in @('Normalize-TrunkCommand', 'Get-TrunkCpuBusy', 'Find-TrunkProcesses', 'Get-TrunkEntries', 'Get-DocumentGreen', 'Invoke-LocalVerify', 'Test-TimeoutOnly')) {
+foreach ($name79 in @('Normalize-TrunkCommand', 'Get-TrunkCpuBusy', 'Get-TrunkMemBusy', 'Find-TrunkProcesses', 'Get-TrunkEntries', 'Get-DocumentGreen', 'Invoke-LocalVerify', 'Test-MemoryWaitLine', 'Test-TimeoutOnly')) {
     $node79 = $ast79.Find({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name79 }, $true)
     . ([scriptblock]::Create($node79.Extent.Text))
 }
@@ -176,6 +188,42 @@ Q79-Prove 'Q79 CPU uses average not instantaneous spike' { -not (Get-TrunkCpuBus
 Q79-Prove 'Q79 CPU threshold configurable' { [bool](Get-TrunkCpuBusy @(80,80,80) 75) -and -not (Get-TrunkCpuBusy @(80,80,80) 90) } 'Get-TrunkCpuBusy' "`$null"
 $env:AI_DEV_FLOW_BUSY_MARK = $oldMark79
 
+$budget103 = '主干后台 本机（预算超时）'
+$marker103 = '__TRUNK_LOCAL_BUDGET_TIMEOUT__=1800'
+$memoryLines103 = @('FAIL test_backend_trace: waiting for 7 GiB free memory timed out',
+    'FAIL test_backend_revisions: waiting for 7 GiB free memory timed out')
+Check 'Q103 memory check converts KiB and skips at equality or zero limit' (
+    (Get-TrunkMemBusy 3355443 4) -eq '可用内存 3.2 GiB，低于阈值 4 GiB' -and
+    -not (Get-TrunkMemBusy (4MB) 4) -and -not (Get-TrunkMemBusy 1 0))
+Check 'Q103 real budget log is memory-only' (Test-TimeoutOnly 124 ($memoryLines103 + $marker103) $budget103)
+Check 'Q103 exit 1 memory-only lines support different prefixes, capacities and units' (
+    Test-TimeoutOnly 1 ($memoryLines103 + @('failed beta: WAITING FOR 7.5 GB FREE MEMORY TIMED OUT',
+        'ERROR gamma: waiting for 256 MiB free memory timed out', 'FAIL delta: waiting for 512 MB free memory timed out',
+        'FAIL test_parse_error: waiting for 7 GiB free memory timed out')) '主干后台 本机')
+$runner103 = @(
+    '2213 tests / 154 modules / 1 workers; logs: C:\tmp\v',
+    'FAIL test_backend_trace: waiting for 7 GiB free memory timed out',
+    'PASS test_other: 10 tests, 1.2s, exit=0; C:\tmp\v\test_other\tests.log',
+    'Failed module test_backend_trace: wait=600.1s, run=0.0s; test_backend_trace: waiting for 7 GiB free memory timed out',
+    'Slowest modules (worker wall seconds; serial: test-body sums):',
+    '  test_other: 1.2s',
+    'FAIL: discovered=2213, executed=2190, passed=2190, skipped=0, ID match=False, 601.3s; C:\work dir\01 proj\v'
+)
+Check 'Q103 runner exit 1 memory wait summary is memory-only' (Test-TimeoutOnly 1 $runner103 '主干后台 本机')
+Check 'Q103 runner summary with failed test count stays red' (
+    -not (Test-TimeoutOnly 1 ($runner103[0..5] + 'FAIL: discovered=2213, executed=2190, passed=2189, skipped=0, ID match=False, 601.3s; C:\work dir\01 proj\v') '主干后台 本机'))
+Check 'Q103 runner summary mixed with real module failure stays red' (
+    -not (Test-TimeoutOnly 1 ($runner103 + 'FAIL test_other: 10 tests, 1.2s, exit=1; C:\tmp\v\test_other\tests.log') '主干后台 本机'))
+foreach ($code103 in 1, 124) {
+    foreach ($failure103 in @('FAIL b: assertion failed', 'FAILED test_a.py::test_msg - AssertionError: expected waiting for 7 GiB free memory timed out',
+        '  ERROR collecting test.py', 'Traceback (most recent call last):', 'json.JSONDecodeError: bad', 'Exception: bad')) {
+        Check "Q103 exit $code103 keeps real failure $failure103" (-not (Test-TimeoutOnly $code103 ($memoryLines103 + $failure103 + $marker103) $budget103))
+    }
+}
+Check 'Q103 assertion text alone cannot pass as a memory wait' (
+    -not (Test-TimeoutOnly 1 @('FAILED test_a.py::test_msg - AssertionError: expected waiting for 7 GiB free memory timed out') '主干后台 本机'))
+Check 'Q103 setup errors remain failures' (-not (Test-TimeoutOnly 1 $memoryLines103 '主干后台 本机（trunkSetup 退出 1）'))
+
 $lock = Join-Path $root 'trunk-check.lock'
 $env:AI_DEV_FLOW_BUSY_MARK = 'trunk-check-test-busy-' + [guid]::NewGuid().ToString('N').Substring(0, 6)
 try {
@@ -190,6 +238,63 @@ try {
     $verify = "Add-Content -LiteralPath '$count' -Value (Get-Location).Path; if (Test-Path fail.txt) { exit 1 } else { exit 0 }"
     $cfg = Join-Path $root 'projects.json'
     $writeCfg = { param($v, $s) @{ projects = @(@{ name = '项目'; path = $proj; status = '推进中'; trunkVerify = $v; trunkSetup = $s; trunkRemote = @{ host = 'ignored.invalid'; verify = 'exit 99' } }) } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $cfg -Encoding utf8NoBOM }
+
+    $script:q85Mode = $true
+    $mark103 = $env:AI_DEV_FLOW_BUSY_MARK
+    try {
+        $env:AI_DEV_FLOW_BUSY_MARK = ''
+        $env:AI_DEV_FLOW_TRUNK_NOW = '2026-11-26T12:00:00'
+        $env:Q103_FREE_MEMORY = '3355443'
+        & $writeCfg 'exit 0'
+        $c103 = Get-Content $cfg -Raw | ConvertFrom-Json -AsHashtable
+        foreach ($bad103 in -1, 'bad', 'NaN', 'Infinity') {
+            $c103.trunkMinFreeMemGB = $bad103
+            $c103 | ConvertTo-Json -Depth 5 | Set-Content $cfg
+            $r = Run @('-DryRun')
+            Check "Q103 invalid top-level value $bad103 warns and falls back to 4" (
+                $r.Code -eq 0 -and $r.Text -match 'trunkMinFreeMemGB 配置错误' -and
+                $r.Text -match '低于阈值 4 GiB' -and $r.Text -notmatch '会跑')
+        }
+        $r = Run @('-DryRun', '-Rerun', '项目')
+        Check 'Q103 manual rerun bypasses low memory' ($r.Code -eq 0 -and $r.Text -match '会跑.*手动重跑')
+        $c103.trunkMinFreeMemGB = 0
+        $c103 | ConvertTo-Json -Depth 5 | Set-Content $cfg
+        $r = Run @('-DryRun')
+        Check 'Q103 zero top-level threshold disables the memory gate' ($r.Code -eq 0 -and $r.Text -match '会跑')
+
+        $c103.trunkMinFreeMemGB = 2
+        $c103.projects[0].trunkMinFreeMemGB = 7
+        $c103.projects += @{ name='低门槛'; path=$proj; status='推进中'; trunkVerify='exit 0'; trunkMinFreeMemGB=0 }
+        $c103.projects += @{ name='无效门槛'; path=$proj; status='推进中'; trunkVerify='exit 0'; trunkMinFreeMemGB='bad' }
+        $c103 | ConvertTo-Json -Depth 5 | Set-Content $cfg
+        $r = Run @('-DryRun')
+        Check 'Q103 project memory gate allows later projects and invalid overrides fall back to 2' (
+            $r.Code -eq 0 -and $r.Text -match '项目 待跑.*低于阈值 7 GiB' -and $r.Text -match '会跑：低门槛' -and
+            $r.Text -match '使用默认值 2' -and $r.Text -match '会跑：无效门槛')
+        foreach ($wmi103 in 'empty', 'error') {
+            $env:Q103_FREE_MEMORY = $wmi103
+            $r = Run @('-DryRun')
+            Check "Q103 WMI $wmi103 warns and skips memory checks" (
+                $r.Code -eq 0 -and $r.Text -match '无法获取本机可用内存' -and $r.Text -match '会跑：项目')
+        }
+        $env:Q103_FREE_MEMORY = '3355443'
+        $env:AI_DEV_FLOW_TRUNK_NOW = '2026-11-26T03:00:00'
+        $c103.projects[0].trunkVerify = 'if ($env:AI_DEV_FLOW_MACHINE_BUSY -eq ''1'') { exit 0 }; exit 1'
+        $c103 | ConvertTo-Json -Depth 5 | Set-Content $cfg
+        $r = Run
+        Check 'Q103 night starts high-memory project with busy environment' ($r.Code -eq 0 -and $r.Text -match '项目 .*：green')
+
+        & $writeCfg "Write-Output '$($memoryLines103[0])'; exit 1"
+        foreach ($attempt103 in 1..3) { $r = Run }
+        $ledger103 = Get-Content (Join-Path $proj '.agents/verify-ledger.jsonl') | ConvertFrom-Json
+        Check 'Q103 repeated memory waits skip the ledger and red notifications' (
+            $r.Code -eq 0 -and $r.Text -match '机器忙，没跑成：等待可用内存超时' -and $r.Text -notmatch '主干全量红了' -and
+            @($ledger103).Count -eq 1 -and -not (Test-Path (Join-Path $proj '.agents/trunk-red.json')))
+    } finally {
+        $env:AI_DEV_FLOW_BUSY_MARK = $mark103
+        Remove-Item Env:Q103_FREE_MEMORY -ErrorAction SilentlyContinue
+    }
+    Remove-Item (Join-Path $proj '.agents') -Recurse -Force
 
     # Q85：真实调度多轮、时间注入，独立计数后清掉夹具账本回到旧用例。
     $script:q85Mode = $true

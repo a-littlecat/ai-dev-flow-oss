@@ -1,4 +1,4 @@
-[CmdletBinding(PositionalBinding = $false)]
+﻿[CmdletBinding(PositionalBinding = $false)]
 param(
     [string]$Config,
     [string]$Lock,
@@ -9,6 +9,7 @@ param(
 # 本机待跑只取当前最新主干；文档沿用绿树不等待。
 # trunkIdleMinutes=30：连续空闲后跑；trunkNightWindow="02:00-06:00"：夜里忙也跑；
 # trunkMaxAgeHours=24：超过此时间未跑（含从未跑）且本轮不忙就跑；-Rerun 绕过等待。
+# trunkMinFreeMemGB=4（GiB）：本机可用内存门槛，支持项目级覆盖，0 禁用对应门槛。
 # -Lock 旁 trunk-check-idle.json 记录忙闲与连续空闲起点，trunk-check-local.json 记录本机尝试时间，
 # trunk-check-pending.json 为同树同类等待日志去重；DryRun 不写这些文件，打印所有待跑的决策。
 # 本机 setup/verify 用 BelowNormal，缺省环境 AI_DEV_FLOW_TRUNK=1、AI_DEV_FLOW_TRUNK_PARALLEL=
@@ -98,10 +99,24 @@ function Get-TrunkCpuBusy($Samples, [double]$Limit) {
     $avg = ($Samples | Measure-Object -Average).Average
     if ($avg -ge $Limit) { "CPU 三秒平均 $([math]::Round($avg, 1))%，阈值 $Limit%" }
 }
+function Get-TrunkMemBusy($FreeKiB, [double]$Limit) {
+    if ($Limit -le 0 -or $null -eq $FreeKiB) { return }
+    $freeGiB = $FreeKiB / 1048576
+    if ($freeGiB -lt $Limit) { "可用内存 $([math]::Round($freeGiB, 2)) GiB，低于阈值 $Limit GiB" }
+}
+function Get-TrunkFreeMemory {
+    try {
+        $freeKiB = (Get-CimInstance Win32_OperatingSystem -ErrorAction Stop).FreePhysicalMemory
+        if ($null -eq $freeKiB) { throw '未返回 FreePhysicalMemory' }
+        $freeKiB
+    } catch { Write-Warning "无法获取本机可用内存，本轮跳过内存判定：$($_.Exception.Message)" }
+}
 function Get-LocalBusy {
     $processes = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue)
     $hits = @(Find-TrunkProcesses $processes @($cfg.projects | Where-Object { $_.trunkVerify -is [string] } | ForEach-Object { $_.trunkVerify }) $PID)
     if ($hits) { return $hits }
+    $memBusy = Get-TrunkMemBusy $freeKiB $minFreeMem
+    if ($memBusy) { return $memBusy }
     # 测试夹具用独立进程标记隔离真实负载；生产取三次一秒 CPU 样本的均值。
     if (-not $env:AI_DEV_FLOW_BUSY_MARK) {
         $limit = if ($null -ne $cfg.trunkCpuThreshold) { [double]$cfg.trunkCpuThreshold } else { 75 }
@@ -113,10 +128,10 @@ function Get-LocalBusy {
         Get-TrunkCpuBusy $samples $limit
     }
 }
-function Get-TrunkNumber([string]$Key, [double]$Default, [double]$Minimum) {
+function Get-TrunkNumber([string]$Key, [double]$Default, [double]$Minimum, $Settings = $cfg) {
     $value = 0.0
-    if ($null -eq $cfg.$Key) { return $Default }
-    if (-not [double]::TryParse("$($cfg.$Key)", [ref]$value) -or [double]::IsNaN($value) -or [double]::IsInfinity($value) -or $value -lt $Minimum -or ($Key -eq 'trunkParallel' -and $value -ne [math]::Floor($value))) {
+    if ($null -eq $Settings.$Key) { return $Default }
+    if (-not [double]::TryParse("$($Settings.$Key)", [ref]$value) -or [double]::IsNaN($value) -or [double]::IsInfinity($value) -or $value -lt $Minimum -or ($Key -eq 'trunkParallel' -and $value -ne [math]::Floor($value))) {
         Write-Warning "$Key 配置错误，使用默认值 $Default"
         return $Default
     }
@@ -144,8 +159,10 @@ function Update-LocalObservation {
 }
 function Get-LocalDecision($Pick) {
     if ($Rerun) { return @{ Run=$true; Kind='manual'; Reason='手动重跑' } }
-    if ($night) { return @{ Run=$true; Kind='night'; Reason='保底时段' } }
+    $projectMemBusy = Get-TrunkMemBusy $freeKiB $Pick.MinFreeMemGB
+    if ($night) { return @{ Run=$true; Kind='night'; Reason='保底时段'; ProjectMemBusy=[bool]$projectMemBusy } }
     if ($busyNow) { return @{ Run=$false; Kind='busy'; Reason="跳过：本机忙：$($busyNow -join '；')，等下一轮" } }
+    if ($projectMemBusy) { return @{ Run=$false; Kind='busy'; Reason="跳过：本机忙：$projectMemBusy，等下一轮" } }
     $last = [datetime]::MinValue
     foreach ($e in @(Get-TrunkEntries $Pick.Path | Where-Object { $_.where -like '主干后台 本机*' })) {
         $t = [datetime]::MinValue
@@ -220,11 +237,27 @@ function Invoke-LocalVerify([string]$Command, [int]$TimeoutSeconds, $OutputLines
         return $proc.ExitCode
     } finally { $proc.Dispose() }
 }
+function Test-MemoryWaitLine([string]$Line) {
+    $Line -match '^\s*(?:FAIL|FAILED|ERROR)\s+(?![\w.]*(?-i:Error|Exception):)\S+:\s+waiting for \d+(?:\.\d+)?\s+(?:GiB|GB|MiB|MB) free memory timed out\s*$' -or
+        $Line -match '^\s*Failed module\s+(?![\w.]*(?-i:Error|Exception):)\S+:\s+wait=\d+(?:\.\d+)?s,\s+run=\d+(?:\.\d+)?s;\s+\S+:\s+waiting for \d+(?:\.\d+)?\s+(?:GiB|GB|MiB|MB) free memory timed out\s*$'
+}
 function Test-TimeoutOnly([int]$Code, $Lines, [string]$Where) {
     if ($Code -eq 0 -or $Where -match 'trunkSetup') { return $false }
     $text = $Lines -join "`n"
-    if ($Code -eq 124 -and $Where -eq '主干后台 本机（预算超时）') {
-        return $text -match '(?m)^__TRUNK_LOCAL_BUDGET_TIMEOUT__=\d+$' -and $text -notmatch '(?im)^\s*(?:FAIL(?:ED)?\b|ERROR\b|Traceback\b|[\w.]+(?:Error|Exception):)';
+    $localBudget = $Code -eq 124 -and $Where -eq '主干后台 本机（预算超时）'
+    if ($localBudget -or $Code -eq 1) {
+        $remaining = @($Lines | Where-Object { -not (Test-MemoryWaitLine $_) })
+        $hasMemoryWait = $remaining.Count -lt $Lines.Count
+        if ($localBudget -or $hasMemoryWait) {
+            if ($localBudget -and $text -notmatch '(?m)^__TRUNK_LOCAL_BUDGET_TIMEOUT__=\d+$') { return $false }
+            if ($hasMemoryWait) {
+                $remaining = @($remaining | Where-Object {
+                    $m = [regex]::Match($_, '^\s*FAIL:\s+discovered=(\d+),\s+executed=(\d+),\s+passed=(\d+),\s+skipped=(\d+),\s+ID match=False,\s+\d+(?:\.\d+)?s;\s+\S[^\r\n]*$')
+                    -not ($m.Success -and [int]$m.Groups[2].Value -lt [int]$m.Groups[1].Value -and ([int]$m.Groups[3].Value + [int]$m.Groups[4].Value) -eq [int]$m.Groups[2].Value)
+                })
+            }
+            return ($remaining -join "`n") -notmatch '(?m)^\s*(?:FAIL(?:ED)?\b|ERROR\b|Traceback\b|[\w.]*(?:Error|Exception):)'
+        }
     }
     if ($text -match '(?m)^FAIL(?:\b|:)' ) { return $false }
     # 仅接受 pytest 的完整短摘要，每条失败都要带明确异常类型。未知输出保持 red。
@@ -272,6 +305,13 @@ function Complete-LedgerAndEffects {
     $OutLines.Add("退出码 $Code，$Sec 秒")
     Write-TrunkLog $LogPath $OutLines $AppendLog
     if (Test-TimeoutOnly $Code $OutLines $Where) {
+        if ($OutLines | Where-Object { Test-MemoryWaitLine $_ } | Select-Object -First 1) {
+            $msg = '机器忙，没跑成：等待可用内存超时，下一轮重跑'
+            Write-TrunkLog $LogPath @($msg) $true
+            "$($Pick.Name)：$msg"
+            if ($RecordedRef) { $RecordedRef.Value = $false }
+            return
+        }
         $attemptFile = Join-Path $Pick.Path '.agents/trunk-timeouts.json'
         $key = "$($Pick.Tree)|$(Get-CmdKey $VerifyCmd)"
         $attempt = try { Get-Content -LiteralPath $attemptFile -Raw | ConvertFrom-Json } catch { $null }
@@ -343,6 +383,11 @@ try {
     $cfg = Get-Content -LiteralPath $Config -Raw -Encoding UTF8 | ConvertFrom-Json
     $idleMinutes = Get-TrunkNumber 'trunkIdleMinutes' 30 0
     $maxAge = Get-TrunkNumber 'trunkMaxAgeHours' 24 0
+    $minFreeMem = Get-TrunkNumber 'trunkMinFreeMemGB' 4 0
+    $freeKiB = if (-not $env:AI_DEV_FLOW_BUSY_MARK -and ($minFreeMem -gt 0 -or
+        ($cfg.projects | Where-Object { $null -ne $_.trunkMinFreeMemGB -and $_.trunkMinFreeMemGB -ne 0 } | Select-Object -First 1))) {
+        Get-TrunkFreeMemory
+    }
     $parallel = Get-TrunkNumber 'trunkParallel' ([math]::Max(1, [math]::Floor([Environment]::ProcessorCount / 2))) 1
     $window = if ($null -eq $cfg.trunkNightWindow) { '02:00-06:00' } else { "$($cfg.trunkNightWindow)" }
     if ($window -notmatch '^([01]\d|2[0-3]):[0-5]\d-([01]\d|2[0-3]):[0-5]\d$') { Write-Warning 'trunkNightWindow 配置错误，使用默认值 02:00-06:00'; $window = '02:00-06:00' }
@@ -394,6 +439,7 @@ try {
             Verify      = $effectiveVerify
             LocalVerify = $localVerify
             TimeoutSeconds = if ($null -ne $p.trunkTimeoutSeconds) { [int]$p.trunkTimeoutSeconds } else { 1800 }
+            MinFreeMemGB = Get-TrunkNumber 'trunkMinFreeMemGB' $minFreeMem 0 $p
             Setup       = [string]$p.trunkSetup
         }
 
@@ -419,6 +465,7 @@ try {
         }
 
         $log = Join-Path $pick.Path '.agents/trunk-check.log'
+        if ($decision.ProjectMemBusy) { $localEnvironment.AI_DEV_FLOW_MACHINE_BUSY = '1' }
         $out = [Collections.Generic.List[string]]::new()
         $out.Add("$(Get-Date -Format 'yyyy-MM-dd HH:mm') $($pick.Name) 主干 $($pick.Sha)")
         $runLocal = $true
