@@ -76,6 +76,10 @@ if ($step -eq 'inline-false-positive') {
     Set-Content -LiteralPath $final -Encoding utf8NoBOM -Value "结论：Fix`n问题：`n$lines`n没覆盖：无"
     exit 0
 }
+if ($step -eq 'plain-terminator') {
+    Set-Content -LiteralPath $final -Encoding utf8NoBOM -Value "结论：Fix`n问题：P1 ｜ a.ps1:1 ｜ 失败 ｜ 是 ｜ 证`n人话结论：不能合；P0 ｜ b.ps1:2 ｜ 这是人话总结里的干扰字样 ｜ 是 ｜ 假`nP2 ｜ c.ps1:3 ｜ 换行干扰 ｜ 否 ｜ 假"
+    exit 0
+}
 Set-Content -LiteralPath $final -Value done
 exit 0
 '@
@@ -135,6 +139,7 @@ try {
     $null = Run 'builder-default' 'ok+commit'
     $prompt = Get-Content -LiteralPath (Join-Path $runs 'builder-default/prompt.md') -Raw
     Check 'builder: new judge tools run on known truth first' ($prompt -match '已知对、已知错各跑一例')
+    Check 'builder: reply template includes plain-language result line' ($prompt -cmatch '(?m)^人话结果：')
     Check 'builderVerify default: builder runs full verify' ($prompt -match '提交后在本目录运行 `pwsh -NoProfile -File "[^"]*verify-ledger\.ps1" -Command ''echo ok''' -and $prompt -match '跑了：verify 结果' -and $prompt -notmatch '不跑完整的')
     Check-BuildBreakPrompt 'builderVerify default' $prompt
 
@@ -391,6 +396,13 @@ try {
     Remove-Item -LiteralPath (Join-Path $runs 'rev-died/exit.json')
     $null = & (Get-Process -Id $PID).Path -NoProfile -File $Script -CleanReviews -Name 'rev-died' -Config (Join-Path $repo 'scripts/dispatch.json') 2>&1
     Check 'died run with a merged head: evidence copied before removing' ((-not (Test-Path -LiteralPath (Wt 'rev-died'))) -and (Test-Path -LiteralPath (Join-Path $runs 'rev-died/worktree-files/evidence/证据 1.txt')))
+
+    # 审查回复的人话结论字段既出现在模板里，也能正确终止问题区块不误计 P0/P1/P2
+    Write-Config @{ retry400Seconds = @() }
+    $r = Run 'rev-plain-term' 'plain-terminator' @('-Review', 'candidate')
+    $revPrompt = Get-Content -LiteralPath (Join-Path $runs 'rev-plain-term/prompt.md') -Raw
+    Check 'review: reply template includes plain-language summary line' ($revPrompt -cmatch '(?m)^人话结论：')
+    Check 'review: plain-language summary terminates problem section' ($r.Exit.Verdict -eq 'Fix' -and $r.Exit.P0 -eq 0 -and $r.Exit.P1 -eq 1 -and $r.Exit.P2 -eq 0)
 }
 finally {
     if ($Keep) { "kept: $root" } else {

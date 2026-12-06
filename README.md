@@ -74,6 +74,9 @@ AI 编程助手会检查环境，复制文件，接上 Claude Code，再确认�
 
 ## 版本
 
+- **3.0.12**（2026-12-06）：
+  - **模型设置表增强**：支持候选级附加选项（`options`）与按 `provider`/`model`/`role` 匹配的精确到小时/分钟限时覆盖（`optionOverrides`，到点自动失效恢复默认）；`models.ps1 -Json` 输出完整 `Options` 与 `ActiveOverrides`，同步更新 `templates/models.example.json`、`modules/orchestrate.md`、`modules/hosts.md` 与单元测试。
+  - **纯白话汇报加固**：执行方与审查方固定回复新增「人话结果 / 人话结论」行，`SKILL.md` 第 6 节补齐 8–10 行常规篇幅约束、正反示例与发送前自检，同步更新 `modules/verify.md`、`modules/orchestrate.md`、`scripts/dispatch.ps1` 与单元测试。
 - **3.0.11**（2026-11-29）：同步 3.0.1–3.0.11 全部改进：
   - **沟通与规则精简**：全场景去黑话与自然沟通规范（覆盖对话、方案对比、会诊、复盘、多项目汇总与通知），取消固定三段模板；精简审查与派活重复条款、按需建立内部记录文件；亲手改坏验证改为仅在修 bug、核心改动或改验证门禁时必做，并同步 `dispatch.ps1` 固定提示。
   - **审查收敛与多模型会诊**：新增按需 3 异构厂商「多模型会诊」协议与 `council` 角色；收紧独立审查 P0/P1 后果红线、强制封顶 P2 降级反例、高风险层 vs 普通层分层约束、R1 禁带 P2 与 R2 起默认分诊 Pass（常规修复软上限 2 轮）。

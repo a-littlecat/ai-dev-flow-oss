@@ -13,7 +13,8 @@ $fail = 0
 function Check($name, $cond) { if ($cond) { "ok   $name" } else { "FAIL $name"; $script:fail++ } }
 function Save($data) { $data | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath $table -Encoding utf8NoBOM }
 function Run([string[]]$Extra = @()) {
-    $callArgs = @{ Role='review'; Table=$table; Today='2026-11-20' }
+    $callArgs = @{ Role='review'; Table=$table }
+    if ($Extra -notcontains '-Now') { $callArgs.Today = '2026-11-20' }
     for ($i=0; $i -lt $Extra.Count; $i++) {
         $key=$Extra[$i].TrimStart('-')
         if ($key -eq 'Json') { $callArgs[$key]=$true } else { $callArgs[$key]=$Extra[++$i] }
@@ -195,6 +196,125 @@ try {
     }
     Save (Fresh); Run @('-Role', 'REVIEW', '-Json')
     Check 'role lookup ignores case consistently' ($code -eq 0 -and $result.Model -eq 'gpt-6.1-sol')
+    Check 'default JSON options include effort and no overrides' ($result.Options.reasoningEffort -ceq 'high' -and $result.ActiveOverrides -is [array] -and $result.ActiveOverrides.Count -eq 0)
+
+    $d = Fresh
+    $d.roles.review[0].options = [ordered]@{ serviceTier='priority'; stamp='2026-12-02T08:00:30+08:00'; enabled=$false; limit=2.5; keys='kept'; count=0 }
+    Save $d; Run @('-Json')
+    Check 'candidate options preserve strings, booleans and numbers' (
+        $code -eq 0 -and $result.Effort -ceq 'high' -and $result.EffortOption -ceq 'reasoningEffort' -and
+        $result.Options.reasoningEffort -ceq 'high' -and $result.Options.serviceTier -ceq 'priority' -and
+        $output -match '"stamp": "2026-12-02T08:00:30\+08:00"' -and $result.Options.enabled -ceq $false -and
+        $result.Options.limit -is [double] -and $result.Options.limit -eq 2.5 -and $result.Options.keys -eq 'kept' -and $result.Options.count -eq 0)
+    Run
+    Check 'candidate options shown in text' ($code -eq 0 -and $output -match '^codex gpt-6.1-sol high\noptions: .*serviceTier=priority' -and $output -notmatch '\noverride:')
+    $d.roles.review[0].effortOption = ''; Save $d; Run @('-Json')
+    Check 'no effort key still returns candidate options' ($code -eq 0 -and $result.EffortOption -ceq '' -and $result.Options.serviceTier -ceq 'priority' -and $null -eq $result.Options.reasoningEffort)
+    $d.roles.review[0].options = @{}; Save $d; Run @('-Json')
+    Check 'no effort key or other options returns empty object' ($code -eq 0 -and $output -match '"Options": \{\s*\}')
+    $d.roles.review[1].options = @{ THOUGHT_LEVEL='low' }; Save $d; Run
+    Check 'candidate options conflict with inferred effort key even in unused candidate' ($code -eq 2 -and $output -match 'options.*thought_level')
+    foreach ($invalid in @($null, 'text', 42, @(), @{ ''=1 }, @{ 'bad key'=1 }, @{ bad=$null }, @{ bad='' }, @{ bad='  ' }, @{ bad=@() }, @{ bad=@{} })) {
+        $d.roles.review[1].options = $invalid; Save $d; Run
+        Check 'invalid options in unused candidate exits 2' ($code -eq 2 -and $output -match 'options')
+    }
+    $raw = '{"version":1,"roles":{"review":[{"provider":"codex","model":"gpt-test","effort":"high","options":{"tier":"a","Tier":"b"}}]}}'
+    Set-Content -LiteralPath $table -Value $raw -Encoding utf8NoBOM
+    Run; Check 'duplicate option keys ignore case' ($code -eq 2 -and $output -match '重复键.*options')
+
+    $d = Fresh
+    $d.roles.review[0].options = @{ serviceTier='default' }
+    $d.optionOverrides = @(
+        @{ provider='CODEX'; options=@{ serviceTier='provider'; providerMatch=$true } },
+        @{ model='GPT-6.1-SOL'; options=@{ SERVICETIER='model'; modelMatch=7 } },
+        @{ role='REVIEW'; options=@{ serviceTier='role'; roleMatch=$false } },
+        @{ provider='codex'; model='gpt-6.1-sol'; role='review'; until='2026-12-02T08:00+08:00'; reason='临时启用'; options=@{ serviceTier='priority'; REASONINGEFFORT='medium' } },
+        @{ provider='other'; model='gpt-6.1-sol'; role='review'; options=@{ serviceTier='wrong' } },
+        @{ provider='codex'; model='other'; role='review'; options=@{ serviceTier='wrong' } }
+    )
+    Save $d
+    Run @('-Role', 'REVIEW', '-Now', '2026-12-02T07:59+08:00', '-Json')
+    Check 'matching overrides merge in order and update effort without duplicate keys' (
+        $code -eq 0 -and $result.Effort -ceq 'medium' -and $result.EffortOption -ceq 'reasoningEffort' -and
+        $result.Options.reasoningEffort -ceq 'medium' -and $result.Options.serviceTier -ceq 'priority' -and
+        $result.Options.providerMatch -ceq $true -and $result.Options.modelMatch -eq 7 -and $result.Options.roleMatch -ceq $false -and
+        $result.Options.PSObject.Properties.Name.Count -eq 5 -and $result.ActiveOverrides.Count -eq 4 -and
+        $null -eq $result.ActiveOverrides[0].Until -and $null -eq $result.ActiveOverrides[0].Reason -and
+        $result.ActiveOverrides[3].Reason -ceq '临时启用' -and $result.ActiveOverrides[3].Options.serviceTier -ceq 'priority' -and
+        $output -match '"Until": "2026-12-02T08:00\+08:00"')
+    Run @('-Now', '2026-12-02T07:59+08:00')
+    Check 'text shows overridden effort, options and expiry reason' (
+        $code -eq 0 -and $output -match '^codex gpt-6.1-sol medium\noptions: ' -and
+        $output -match '\noverride: .* 至 2026-12-02T08:00\+08:00：临时启用')
+    foreach ($now in '2026-12-02T08:00+08:00', '2026-12-02T00:00Z', '2026-12-02T08:01+08:00') {
+        Run @('-Now', $now, '-Json')
+        Check "timed override inactive at or after expiry ($now)" (
+            $code -eq 0 -and $result.Effort -ceq 'high' -and $result.Options.serviceTier -ceq 'role' -and $result.ActiveOverrides.Count -eq 3)
+    }
+    $d.roles.other = $d.roles.review
+    Save $d; Run @('-Role', 'other', '-Json')
+    Check 'role condition gates a rule even when provider and model match' ($code -eq 0 -and $result.Options.serviceTier -ceq 'model' -and $result.ActiveOverrides.Count -eq 2)
+    foreach ($window in @(
+        @{ until='2026-12-02T00:00Z'; before='2026-12-02 07:59+08:00'; at='2026-12-02T08:00+08:00' },
+        @{ until='2026-12-02 08:00'; before='2026-12-02T07:59'; at='2026-12-02T08:00' },
+        @{ until='2026-12-02T08:00:30+08:00'; before='2026-12-02T08:00'; at='2026-12-02 00:00:30Z'; beforeZoned='2026-12-02T08:00:29+08:00' },
+        @{ until='2026-12-02T08:00:30'; before='2026-12-02 08:00:29'; at='2026-12-02 08:00:30' }
+    )) {
+        $d.optionOverrides = @(@{ role='review'; options=@{ serviceTier='priority' }; until=$window.until })
+        Save $d
+        Run @('-Now', ($window.beforeZoned ?? $window.before), '-Json')
+        Check "override enabled before $($window.until)" ($code -eq 0 -and $result.Options.serviceTier -ceq 'priority' -and $result.ActiveOverrides.Count -eq 1)
+        Run @('-Now', $window.at, '-Json')
+        Check "override expires exactly at $($window.until)" ($code -eq 0 -and $result.Options.serviceTier -ceq 'default' -and $result.ActiveOverrides.Count -eq 0)
+    }
+    $d.optionOverrides[0].until = '2026-12-02T00:01'
+    Save $d; Run @('-Today', '2026-12-02', '-Json')
+    Check 'Today supplies local midnight to timed rules' ($code -eq 0 -and $result.Options.serviceTier -ceq 'priority')
+    $d.disabled['gpt-6.1-sol'] = @{ until='2026-12-02' }; Save $d
+    Run @('-Now', '2026-12-02T23:59-08:00', '-Json')
+    Check 'Now uses its local calendar date for inclusive disable date' ($code -eq 0 -and $result.Model -ceq 'gemini-4-argon')
+    Run @('-Now', '2026-12-03T00:00+08:00', '-Json')
+    Check 'Now restores disabled candidate on the next calendar day' ($code -eq 0 -and $result.Model -ceq 'gpt-6.1-sol')
+
+    $d = Fresh
+    foreach ($invalid in @($null, @{}, 1, 'text')) {
+        $d.optionOverrides = $invalid; Save $d; Run
+        Check 'optionOverrides must be an array' ($code -eq 2 -and $output -match 'optionOverrides')
+    }
+    foreach ($invalid in @(
+        $null, 42, @(),
+        @{ options=@{ tier='priority' } },
+        @{ role='unknown'; options=@{ tier='priority' } },
+        @{ provider='other' },
+        @{ provider='other'; options=@{} },
+        @{ provider='other'; options=@{ 'bad key'=1 } },
+        @{ provider='other'; options=@{ tier=@{} } },
+        @{ provider='other'; options=@{ tier='priority' }; expire='2026-12-02T08:00Z' }
+    )) {
+        $d.optionOverrides = ,$invalid; Save $d; Run
+        Check 'malformed rule rejected even when it does not match' ($code -eq 2 -and $output -match 'optionOverrides')
+    }
+    foreach ($field in 'provider', 'model', 'role', 'reason', 'until') {
+        foreach ($invalid in @($null, 42, '   ')) {
+            $rule = @{ provider='other'; options=@{ tier='priority' } }
+            $rule[$field] = $invalid
+            $d.optionOverrides = @($rule); Save $d; Run
+            Check "invalid override $field exits 2" ($code -eq 2 -and $output -match "optionOverrides.*\.$field")
+        }
+    }
+    foreach ($invalid in '2026-12-02', '2026-02-30T08:00+08:00', '2026-12-02T25:00', '2026-12-02T08:00+15:00') {
+        $d.optionOverrides = @(@{ provider='other'; until=$invalid; options=@{ tier='priority' } })
+        Save $d; Run
+        Check "invalid override until rejected ($invalid)" ($code -eq 2 -and $output -match 'optionOverrides.*until')
+        Save (Fresh); Run @('-Now', $invalid)
+        Check "invalid Now rejected ($invalid)" ($code -eq 2 -and $output -match '\-Now')
+    }
+    Run @('-Today', '2026-12-02', '-Now', '2026-12-02T08:00Z')
+    Check 'Today and Now are mutually exclusive' ($code -eq 2 -and $output -match '不能同时指定')
+    $example = Join-Path $PSScriptRoot '../skills/ai-dev-flow/templates/models.example.json'
+    Run @('-Role', 'build-backend', '-Table', $example, '-Now', '2026-12-02T07:59+08:00', '-Json')
+    Check 'template is valid and demonstrates the timed override' ($code -eq 0 -and $result.Options.serviceTier -ceq 'priority' -and $result.ActiveOverrides.Count -eq 1)
+
     Save @{ version=1 }; Run; Check 'missing roles' ($code -eq 2 -and $output -match 'roles')
     Set-Content -LiteralPath $table -Value '{broken'; Run; Check 'bad JSON' ($code -eq 2 -and $output -match '读取模型设置表失败')
     Run @('-Table', (Join-Path $root 'missing.json')); Check 'missing table' ($code -eq 2 -and $output -match '找不到模型设置表')

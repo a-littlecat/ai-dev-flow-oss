@@ -10,5 +10,15 @@
     "review-high-risk": [{"provider":"claudeAgent","model":"claude-opus-5-5","effort":"high"},{"provider":"codex","model":"gpt-6.2-sol","effort":"xhigh"}],
     "council": [{"provider":"claudeAgent","model":"claude-opus-5-5","effort":"high"},{"provider":"codex","model":"gpt-6.2-sol","effort":"high"},{"provider":"antigravity","model":"gemini-4-neon","effort":"high"}]
   },
-  "disabled": {"gemini-4-argon":{"until":"2026-11-20","reason":"示例"}}
+  "disabled": {"gemini-4-argon":{"until":"2026-11-20","reason":"示例"}},
+  "optionOverrides": [
+    {
+      "provider": "codex",
+      "model": "gpt-6.2-sol",
+      "role": "build-backend",
+      "options": {"serviceTier":"priority"},
+      "until": "2026-12-02T08:00+08:00",
+      "reason": "示例：后端开发临时启用快速模式"
+    }
+  ]
 }
