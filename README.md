@@ -7,8 +7,8 @@
 质量押在机器上，不押在流程和询问上：
 
 - **项目自带 verify**：一条命令能判对错；按改动选测试，全量放到合并后机器空闲时在后台跑。
-- **另一家模型审一次**：写和审不是同一个会话，最多两轮，不过就拆小重做。
-- **每周量北极星**：在真实验收数据上量最终交付物，方向不对早发现。
+- **按风险分级审查**：日常低风险单线直跑、自验直合；高风险与规则/授权改动必经异构厂商独立审查（默认中档、极高危高档），并守住“真实样本优先、写方禁自行降级、版本一致”三条铁律。
+- **按需多模型会诊与事件驱动复盘**：核心蓝图或重大里程碑做三家独立盲审与一轮匿名互挑；复盘和北极星按事件/里程碑触发，不按日历空转。
 - **推翻前提就停**：实测数字说明做法不成立时，单独通知你，不继续堆补丁。
 
 能撤回的事不停下来问"要不要"：直接做，给出结果，你事后可以推翻。
@@ -17,21 +17,11 @@
 
 ```
 skills/ai-dev-flow/
-  SKILL.md              总览（唯一入口）：定档、什么时候找你、信任等级、怎么沟通
-  modules/build.md      理解 → 做 → 证明
-  modules/verify.md     独立审查：谁审、说明模板、几轮、记在哪
-  modules/land.md       合并、提交正文模板、合并后清理
-  modules/diagnose.md   诊断：先有能判对错的信号再修
-  modules/orchestrate.md 队列格式、派活、模型设置表、关联项目
-  modules/harness.md    给项目搭验证：verify、对照表、后台全量、hooks、权限
-  modules/garden.md     每周复盘、教训升级、清理
-  modules/direction.md  原型、决定卡、北极星、多模型会诊
-  modules/portfolio.md  多项目总览：项目清单、收状态、转达、通知
-  modules/hosts.md      T3、Claude Code、Codex 的具体做法
-  templates/            决定卡、模型设置表样例
-  scripts/              PowerShell 脚本，清单见 scripts/README.md
-skills/next/SKILL.md    /next：在项目里按队列一项接一项做，直到需要你
-skills/next/cloud.md    在云端会话里做一项
+  SKILL.md              核心规则（日常开发只读这一份）：权限与风险分级、直跑/派活、证明、独立审查与合并、沟通规范
+  reference.md          按需参考手册：搭验证、原型/北极星/多模型会诊、事件驱动复盘、多项目总览、宿主踩坑与脚本清单
+  templates/            模型设置表样例（models.example.json）
+  scripts/              PowerShell 脚本（9 个活跃维护，dispatch.ps1 / launch.ps1 冻结兼容）
+skills/next/SKILL.md    /next：按队列推进（含云端会话约定）
 tests/                  脚本的测试，pwsh -NoProfile -File tests/run-all.ps1 全跑
 ```
 
@@ -58,7 +48,7 @@ tests/                  脚本的测试，pwsh -NoProfile -File tests/run-all.ps
 
 信任等级写在项目 `AGENTS.md`：L0 每次问你（默认），L1 摞好一次合一批，L2 直接合、你事后抽查。只由你改。
 
-同时推进几个项目时，另建一个只在本地的总览仓库放项目清单、模型设置表和跨项目决定；`scripts/status.ps1` 一次收齐各项目的状态（`modules/portfolio.md`）。所有模块按需读取，单项目只用前面几个就够。
+同时推进几个项目时，另建一个只在本地的总览仓库放项目清单、模型设置表和跨项目决定；`scripts/status.ps1` 一次收齐各项目的状态（`reference.md` 第 4 节）。单项目日常开发只读 `SKILL.md` 一份就够。
 
 ## 安装
 
@@ -74,6 +64,11 @@ AI 编程助手会检查环境，复制文件，接上 Claude Code，再确认�
 
 ## 版本
 
+- **4.0.0**（2026-12-09）：面向前沿长程模型与现代宿主原生调度的大瘦身：
+  - **规则压成 3 份（约 24 KB）**：原有 15 份规则文档精简合并为 `skills/ai-dev-flow/SKILL.md`、`skills/ai-dev-flow/reference.md` 与 `skills/next/SKILL.md`，日常单线开发只读入口一份。
+  - **风险分级审查与直跑快车道**：放开单线常规任务主会话直跑与低风险改动自验直合；高风险与修改授权/审批/验证/流程规则的文档一律按最终 diff 客观判定并走跨厂商独立审查（常规高风险默认 `medium`、极高危 `high`）。
+  - **三条防放水铁律**：真实样本可复现缺陷优先于无 P0/P1 即 Pass；主会话自写时禁自行降级严重审查意见；合并前核对审查版本一致、测试通过且工作区干净。
+  - **精简运营与兼容**：`dispatch.ps1`、`launch.ps1` 降级为冻结兼容脚本，保留 9 个活跃脚本；复盘与北极星改为事件驱动，取消按上下文压缩次数机械切会话。
 - **3.0.12**（2026-12-06）：
   - **模型设置表增强**：支持候选级附加选项（`options`）与按 `provider`/`model`/`role` 匹配的精确到小时/分钟限时覆盖（`optionOverrides`，到点自动失效恢复默认）；`models.ps1 -Json` 输出完整 `Options` 与 `ActiveOverrides`，同步更新 `templates/models.example.json`、`modules/orchestrate.md`、`modules/hosts.md` 与单元测试。
   - **纯白话汇报加固**：执行方与审查方固定回复新增「人话结果 / 人话结论」行，`SKILL.md` 第 6 节补齐 8–10 行常规篇幅约束、正反示例与发送前自检，同步更新 `modules/verify.md`、`modules/orchestrate.md`、`scripts/dispatch.ps1` 与单元测试。

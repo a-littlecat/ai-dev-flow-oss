@@ -44,7 +44,7 @@ foreach ($n in 'ai-dev-flow', 'next') {
 
 1. **推送到手机**：通过 Bark 推送，只推需要用户决定或出手的事。用户要装，就向用户要 Bark 的推送地址，写进 `%APPDATA%\ai-dev-flow\notify.json`：`{ "bark": "https://api.day.app/<key>", "barkLevels": ["user", "stuck"] }`。这个文件放在本机，不要提交到任何仓库，也不要把 key 打印出来。
 2. **会话等权限时弹通知**（只适用于 Claude Code）：在 `~/.claude/settings.json` 的 `hooks.Notification` 里加一条命令：`pwsh -NoProfile -File <~/.agents/skills/ai-dev-flow 的完整路径>/scripts/notify.ps1 -Hook`。改之前先读原文件，保留里面已有的设置。
-3. **合并后在后台跑全量测试**：建一个计划任务，每 15 分钟运行一次 `conhost.exe --headless <pwsh 完整路径> -NoProfile -File <skill 完整路径>/scripts/watch.ps1 -Config <总览>\projects.json`。这项要先有多项目总览，详见 `skills/ai-dev-flow/modules/portfolio.md`。没有总览就跳过这项，并告诉用户为什么。
+3. **合并后在后台跑全量测试**：建一个计划任务，每 15 分钟运行一次 `conhost.exe --headless <pwsh 完整路径> -NoProfile -File <skill 完整路径>/scripts/watch.ps1 -Config <总览>\projects.json`。这项要先有多项目总览，详见 `skills/ai-dev-flow/reference.md` 第 4 节。没有总览就跳过这项，并告诉用户为什么。
 
 ## 7. 收尾
 

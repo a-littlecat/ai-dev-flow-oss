@@ -7,8 +7,8 @@
 Quality rests on machines, not on process or questions:
 
 - **A project-owned verify command** decides right or wrong. Before merging, only the tests the diff touches run; the full suite runs in the background when the machine is idle.
-- **One review by another vendor's model.** Writer and reviewer are different sessions; at most two rounds, otherwise split the item and redo it.
-- **Measure the north star weekly** on real acceptance data, so a wrong direction shows up early.
+- **Risk-tiered independent review.** Low-risk routine work runs single-session and self-verifies; high-risk code and rule/authorization changes require an independent cross-vendor review (default `medium` effort, `high` for extreme risk) with strict anti-rubber-stamp safeguards.
+- **On-demand multi-model council & event-driven retrospectives.** Trigger 3-vendor blind reviews for major architecture decisions and run retrospectives/north-star checks on rework or milestones instead of rigid calendars.
 - **Stop when the premise breaks.** When measured numbers show the approach does not work, the agent notifies you instead of piling on patches.
 
 Reversible work is not paused to ask "should I?": the agent does it and shows the result; you can overturn it afterwards.
@@ -31,12 +31,11 @@ Daily use is one command: `/next` works through the project queue (`docs/queue.m
 
 ```
 skills/ai-dev-flow/
-  SKILL.md               entry point: tiers, when to ask, trust levels, reporting
-  modules/               build, verify, land, diagnose, orchestrate, harness,
-                         garden, direction, portfolio, hosts (read on demand)
-  templates/             decision card, model table example
-  scripts/               PowerShell helpers, see scripts/README.md
-skills/next/SKILL.md     /next: work the queue until the user is needed
+  SKILL.md               core rules (the only file needed for routine work)
+  reference.md           on-demand reference: harness setup, council, retrospectives, multi-project, hosts & scripts
+  templates/             model table example (models.example.json)
+  scripts/               PowerShell helpers (9 active, dispatch.ps1 & launch.ps1 frozen for legacy compatibility)
+skills/next/SKILL.md     /next: work the queue until the user is needed (includes cloud session notes)
 tests/                   script tests: pwsh -NoProfile -File tests/run-all.ps1
 ```
 

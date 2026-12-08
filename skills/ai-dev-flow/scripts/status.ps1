@@ -59,7 +59,7 @@ if (-not $Config) {
     if ($LASTEXITCODE -or -not $top) { throw 'Run status.ps1 inside the portfolio repository, or pass -Config <projects.json>' }
     $Config = Join-Path $top 'projects.json'
 }
-if (-not (Test-Path -LiteralPath $Config)) { throw "No project list: $Config (see ai-dev-flow modules/portfolio.md)" }
+if (-not (Test-Path -LiteralPath $Config)) { throw "No project list: $Config (see ai-dev-flow reference.md)" }
 $Config = (Resolve-Path -LiteralPath $Config).ProviderPath
 $cfg = Get-Content -LiteralPath $Config -Raw -Encoding UTF8 | ConvertFrom-Json
 $projects = @($cfg.projects | Where-Object { $_ })
