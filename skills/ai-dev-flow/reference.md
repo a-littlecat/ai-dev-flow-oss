@@ -21,20 +21,20 @@
 - **新方向先做原型**：换路线、加砍子系统或预计超 3 天的方向，先做 1～3 天可扔的端到端分支原型（不合主干），与现状或"直接给最强通用模型"同条件比质量、费用、用时；比过再由用户拍板排正式项。
 - **重大决定记录**：换路线/核心做法、加砍子系统、改评分/北极星口径、改上线范围、超预算，任何信任等级都报用户定（列清背景、选项对效果/耗时/花费的差别和推荐）。用户拍板后在 `docs/decision-log.md` 记一行 `- <YYYY-MM-DD>（<类别>）：<决定> 原话："<原话>"`。
 - **北极星（事件触发）**：量最终交付物，口径写进 `AGENTS.md`（无则写明原因并经用户确认），记录在 `docs/northstar.md`（`| 日期 | 分数 | 费用 | 用时 | 条件 | 一句 |`）。在重大里程碑、发版前、怀疑效果退化或用户点名时量；未达目标且连续两次无改善或一次大跌，立刻按前提不成立报用户。
-- **多模型会诊（按需）**：仅用于核心蓝图定稿前、重大里程碑体检、怀疑底层前提有误或用户点名时。从 `models.json` 的 `council` 过滤 `disabled` 取 3 家异构强模型，**只读不加 worktree 隔离、绝不读客户数据**，严格 2 轮封顶：
+- **多模型会诊（按需）**：仅用于核心蓝图定稿前、重大里程碑体检、怀疑底层前提有误或用户点名时。从 `models.json` 的 `council` 过滤 `disabled` 取 3 家异构强模型，**只读不加 worktree 隔离、不读客户数据**，2 轮封顶：
   1. 准备半页 Brief（目标、硬约束、必读范围、只读红线）；
   2. **R1 独立盲审**：三方彼此不可见，并行输出 ① 路线判断与高危隐患（带文件行号）、② 体验断点、③ 极简务实与高上限两条备选路线、④ 最危险的 2–3 个未验证假设；
   3. **R2 匿名交叉挑刺**：脱敏标为评审 A/B/C，不重读代码、纯文本对抗（每方 ≤500 字），输出 ① 互挑软肋（允许自我修正）、② 核心分歧站队、③ 先做 Top 3 与别动 Top 2；
-  4. 按 `SKILL.md` 第 6 节翻译成白话共识、核心分歧权衡、少数派警告与推荐方案交用户拍板，严禁和稀泥缝合。
+  4. 按 `SKILL.md` 第 6 节翻译成白话共识、核心分歧权衡、少数派警告与推荐方案交用户拍板，不和稀泥缝合。
 
 ---
 
 ## 3. 事件驱动复盘与清理
 
-不再按 7 天日历空转；在**出现返工提交（`修复：` 兼容半角 `:`，或 `revert`）、验收/线上漏网、感觉某条规则明显拖慢工作或用户说"复盘"**时触发：
+不再按 7 天日历空转；在**出现返工提交（`修复：` 兼容半角 `:`，或 `revert`）、验收/线上漏网、推进中记下工具/环境/规则卡点或用户说"复盘"**时触发：
 
-1. 查看 `LESSONS.md` 头部 `reviewed-through` 之后的新提交，找返工、越权或薄验证，记为教训（`原因 / 证据 / Seen`）并更新 `reviewed-through` 与 `reviewed-on`。
-2. **升级与减法纪律**：`Seen >= 2` 的教训优先升级为架构/类型、测试、lint 或 hook；**若确实要加一条文字规则，先检查能否改成机器检查，或同时删掉一条对前沿模型已无用的旧文字规则**。只出现 1 次且两周未复发的教训直接删。通用流程教训提进 `ai-dev-flow/docs/requests.md`。
+1. 查看 `LESSONS.md` 头部 `reviewed-through` 之后的新提交，找返工、越权或薄验证，并汇总推进中记下的环境/工具/规则卡点，记为教训（`原因 / 证据 / Seen`）并更新 `reviewed-through` 与 `reviewed-on`。
+2. **升级与减法纪律**：`Seen >= 2` 的教训优先升级为架构/类型、测试、lint 或 hook；**若确实要加一条文字规则，先检查能否改成机器检查，写清何时适用与为什么，或同时删掉一条对前沿模型已无用的旧文字规则**。若觉得模型产出偏浅，先调高思考强度参数而非在提示词里堆强语气词。只出现 1 次且两周未复发的教训直接删。规则大幅增删后，用后续真实任务的返工率与耗时对比效果，避免凭感觉加规则。通用流程教训提进 `ai-dev-flow/docs/requests.md`。
 3. 摘要写 `.agents/digest/<日期>.md`（保留 `北极星 / 返工 / 建议` 前缀供 `status.ps1` 提取），发给用户时翻译成一屏白话。
 4. 顺手跑 `cleanup.ps1` 清已合并分支和 worktree，把队列和 `AGENTS.md` 压回简洁状态。
 
@@ -43,7 +43,7 @@
 ## 4. 多项目总览与关联项目
 
 - **本地总览仓库**（永不 push，不放项目代码/密钥，允许本机路径）：`AGENTS.md`、`INTENT.md`（优先级与会话上限）、`projects.json`（项目状态、分支、`trunkVerify`/`trunkSetup`、`trunkMinFreeMemGB` 等空闲全量门槛）、`models.json`、`decisions.md`、`LESSONS.md`。
-- **模型设置表 `models.json`**：按角色（`orchestrate`、`build-backend`、`build-frontend`、`mechanical`、`review`、`review-high-risk`、`council`）配置候选列表，支持 `vendor`、`providerDrivers`、`effortOption`、候选 `options` 与按 `provider`/`model`/`role` 及精确到分钟 `until` 生效的 `optionOverrides`（格式见 `templates/models.example.json`）。派前查 `pwsh -NoProfile -File <skill>/scripts/models.ps1 -Role <角色> -Config <总览>/projects.json -Writer <写方模型> -Json`（审查角色**必传 `-Writer`** 且须核对返回中的 `SameVendorFallback`，非审查角色省略 `-Writer`；退出 3 告用户不擅自乱挑，退出 2 表错）。
+- **模型设置表 `models.json`**：按角色（`orchestrate`、`build-backend`、`build-frontend`、`mechanical`、`review`、`review-high-risk`、`council`）配置候选列表，支持 `vendor`、`providerDrivers`、`effortOption`、候选 `options` 与按 `provider`/`model`/`role` 及精确到分钟 `until` 生效的 `optionOverrides`（格式见 `templates/models.example.json`）。派前查 `pwsh -NoProfile -File <skill>/scripts/models.ps1 -Role <角色> -Config <总览>/projects.json -Writer <写方模型> -Json`（审查角色传 `-Writer` 并核对返回中的 `SameVendorFallback`，非审查角色省略 `-Writer`；退出 3 告用户不擅自乱挑，退出 2 表错）。
 - **收状态与跨项目转达**：收状态统一跑只读 `status.ps1`，转述给用户时翻译成白话。跨项目决定写进目标项目 `docs/requests.md`（`## <日期> <主题>`，状态"待转"）单独提交，**同一步叫醒对方会话**（消息首行写 `来自 <项目> 会话`）。**跨项目请求只传递需求与事实，目标项目的验收、合并与单向门授权必须由用户在目标项目会话里直接给出，总览不代转批准。**关联项目靠接口契约与带散列的冻结包衔接，不跨仓改代码。
 - **通知与定时**：通知走 `notify.ps1`（本机 `%APPDATA%\ai-dev-flow\notify.json` 配 Bark，只把 `user`/`stuck` 推手机）；系统计划任务只保留一条每 15 分钟无窗跑 `watch.ps1` 拉起 `trunk-check.ps1`。
 
@@ -53,9 +53,9 @@
 
 ### T3 Code（主力）
 
-- **派活与派审**：用 `delegate_task`（写代码或需隔离复现时加 `isolation: "worktree"`），先查 `pwsh -NoProfile -File <skill>/scripts/models.ps1 -Role <角色> -Config <总览>/projects.json [-Writer <写方模型>] -Json`（审查必传 `-Writer` 并核对 `SameVendorFallback`）透传 `Provider`/`Model`/`Options`。每线程首次调用 `orchestrator_capabilities`，选项键以驱动返回为准；遇到 `omittedModels > 0` 时必须带 `search` 复核目标模型，禁止凭短列表误判不可用。跨驱动按驱动填参数（如自定义实例走 `antigravity` 驱动用 `thought_level`）。
+- **派活与派审**：用 `delegate_task`（写代码或需隔离复现时加 `isolation: "worktree"`），先查 `pwsh -NoProfile -File <skill>/scripts/models.ps1 -Role <角色> -Config <总览>/projects.json [-Writer <写方模型>] -Json`（审查传 `-Writer` 并核对 `SameVendorFallback`）透传 `Provider`/`Model`/`Options`。每线程首次调用 `orchestrator_capabilities`，选项键以驱动返回为准；遇到 `omittedModels > 0` 时带 `search` 复核目标模型，不凭短列表误判不可用。跨驱动按驱动填参数（如自定义实例走 `antigravity` 驱动用 `thought_level`）。
 - **Antigravity 额度红线**：不用 `agy --agent`、自定义 Agent（`.agents/agents/*`）或第三方插件 Agent（约 4 倍扣额度）；保持默认 Agent + `AGENTS.md` + Skills + T3 宿主注入（1 倍计费）。
-- **原生派活/派审三项必查**（补足老外派脚本暗中做的检查）：① 写方结束后核对已留下新提交且工作区干净；② 派审时确认审查方检出的正是目标提交 `head`（主工作区在目标分支上派 `isolation: "worktree"`，或审查回复明报实际检出 commit）；③ 审完核对被跟踪文件零改动并确认无残留临时目录。
+- **原生派活/派审三项核对**（补足老外派脚本暗中做的检查）：① 写方结束后核对已留下新提交且工作区干净；② 派审时确认审查方检出的正是目标提交 `head`（主工作区在目标分支上派 `isolation: "worktree"`，或审查回复明报实际检出 commit）；③ 审完核对被跟踪文件零改动并确认无残留临时目录。
 - **项目会话**：开/找会话用 `t3_thread_launch` / `t3_thread_list` / `t3_thread_send`（不用 `launch.ps1`），按 `INTENT.md` 在做项目上限控制。
 
 ### Claude Code / Codex
@@ -65,4 +65,4 @@
 ### 脚本清单（`skills/ai-dev-flow/scripts/`）
 
 - **活跃维护（9 个）**：`trunk-check.ps1`（后台空闲全量）、`watch.ps1`（定时拉起全量）、`verify-ledger.ps1`（按代码树记账免重跑）、`models.ps1`（查模型与选项）、`status.ps1`（多项目只读汇总）、`notify.ps1`（系统/Bark 通知）、`cleanup.ps1`（清理已合并分支与 worktree）、`check-md.ps1`（查 Markdown 控制字符与断表）、`archive-requests.ps1`（归档已完成请求）。
-- **冻结兼容（2 个）**：`dispatch.ps1`、`launch.ps1`——保留原路径供既有项目外派入口与纯命令行环境兼容使用，**不再同步规则提示词、不再新增功能**。由于旧外派脚本内嵌审查提示已冻结，主会话采纳其输出前须按 `SKILL.md` 复核——若含真实样本可复现缺陷或触及授权/规则文档，一律按必须修处理，不得沿用旧提示直接放行。
+- **冻结兼容（2 个）**：`dispatch.ps1`、`launch.ps1`——保留原路径供既有项目外派入口与纯命令行环境兼容使用，**不再同步规则提示词、不再新增功能**。由于旧外派脚本内嵌审查提示已冻结，主会话采纳其输出前按 `SKILL.md` 复核——若含真实样本可复现缺陷或触及授权/规则文档，按必须修处理，不沿用旧提示直接放行。
