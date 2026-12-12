@@ -7,7 +7,7 @@
 Quality rests on machines, not on process or questions:
 
 - **A project-owned verify command** decides right or wrong. Before merging, only the tests the diff touches run; the full suite runs in the background when the machine is idle.
-- **Risk-tiered independent review.** Low-risk routine work runs single-session and self-verifies; high-risk code and rule/authorization changes require an independent cross-vendor review (default `medium` effort, `high` for extreme risk) with strict anti-rubber-stamp safeguards.
+- **Risk-tiered independent review.** Single low-risk work runs directly and self-verifies while non-conflicting multi-item work can fan out in parallel under the central toggle; high-risk code and rule/authorization changes require independent review (separate routine and high-risk roles resolved from the central model table). Reviews are cross-vendor by default, falling back to a fresh same-vendor session only when explicitly enabled via `sameVendorFallback` and no cross-vendor candidate is available.
 - **On-demand multi-model council & event-driven retrospectives.** Trigger 3-vendor blind reviews for major architecture decisions and run retrospectives/north-star checks on rework or milestones instead of rigid calendars.
 - **Stop when the premise breaks.** When measured numbers show the approach does not work, the agent notifies you instead of piling on patches.
 

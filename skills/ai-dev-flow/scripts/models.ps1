@@ -8,8 +8,8 @@ param(
     [string]$Now,
     [switch]$Json
 )
-# 只读模型设置表，按角色依次选取未停用且不同于写方厂商的候选。
-# -Table <models.json> 或 -Config <projects.json>（读取同目录 models.json）。
+# 只读模型设置表，跨厂商优先；仅表中明确允许的角色可回退同厂商。
+# -Table 直接指定表；-Config 按当前仓库选 modelTable，默认同目录 models.json。
 # -Today 与 -Now 仅供测试且互斥；退出码 0 成功，2 参数或表格式错误，3 无可用候选。
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
@@ -41,6 +41,35 @@ function Get-Vendor([string]$model) {
     Fail "无法推断模型 $model 的 vendor，请显式填写 vendor"
 }
 function Test-Text($value) { $value -is [string] -and -not [string]::IsNullOrWhiteSpace($value) }
+function Get-ProjectTable([string]$configPath) {
+    $base = [IO.Path]::GetDirectoryName($configPath)
+    $default = Join-Path $base 'models.json'
+    $list = Get-Content -LiteralPath $configPath -Raw -Encoding UTF8 | ConvertFrom-Json
+    $overrides = @($list.projects | Where-Object { $_ -and $_.PSObject.Properties['modelTable'] })
+    if (!$overrides.Count) { return $default }
+
+    # 只在当前目录问 Git。原仓与异地 worktree 共用原仓的 .git，不探查清单里的其他目录。
+    $roots = @($PWD.ProviderPath)
+    if (Get-Command git -CommandType Application -ErrorAction SilentlyContinue) {
+        $paths = git -c core.quotePath=false rev-parse --path-format=absolute --show-toplevel --git-common-dir 2>$null
+        if ($LASTEXITCODE -eq 0) {
+            $roots = @([IO.Path]::GetFullPath($paths[0]))
+            if ([IO.Path]::GetFileName($paths[1]) -eq '.git') {
+                $roots += [IO.Path]::GetDirectoryName([IO.Path]::GetFullPath($paths[1]))
+            }
+        }
+    }
+    foreach ($project in $overrides) {
+        if (!(Test-Text $project.path)) { Fail '配置 modelTable 的项目缺少有效 path' }
+        $root = [IO.Path]::TrimEndingDirectorySeparator([IO.Path]::GetFullPath($project.path, $base))
+        if ($roots -notcontains $root) { continue }
+        $file = $project.modelTable
+        if (!(Test-Text $file) -or [IO.Path]::IsPathRooted($file) -or $file.Contains(':') -or
+            ($file -split '[/\\]') -contains '..') { Fail 'modelTable 必须是清单目录内的相对路径' }
+        return [IO.Path]::GetFullPath($file, $base)
+    }
+    return $default
+}
 function Read-JsonText([System.Text.Json.JsonElement]$element, [string]$path) {
     if ($element.ValueKind -ne 'String' -or -not (Test-Text $element.GetString())) {
         Fail "$path 必须是非空字符串"
@@ -107,7 +136,7 @@ $todayDate = $nowTime.Date
 try {
     if ($Config) {
         if (-not (Test-Path -LiteralPath $Config -PathType Leaf)) { Fail "找不到配置文件：$Config" }
-        $Table = Join-Path ([IO.Path]::GetDirectoryName([IO.Path]::GetFullPath($Config))) 'models.json'
+        $Table = Get-ProjectTable (Resolve-Path -LiteralPath $Config).ProviderPath
     }
     if (-not (Test-Path -LiteralPath $Table -PathType Leaf)) { Fail "找不到模型设置表：$Table" }
     $raw = Get-Content -LiteralPath $Table -Raw -Encoding UTF8

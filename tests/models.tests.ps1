@@ -32,6 +32,64 @@ function Fresh {
 }
 $table = Join-Path $root 'models.json'
 try {
+    # 仅在临时仓库造原目录与异地 worktree，不读取真实项目。
+    $repo = Join-Path $root '项目 A'
+    $linked = Join-Path $root '别处/副本'
+    $other = Join-Path $root '项目 AB'
+    $cfg = Join-Path $root 'projects.json'
+    function Save-Config($value, $path='./项目 A/') {
+        @{ projects = @(@{ path=$path; modelTable=$value }, @{ path=$other }) } |
+            ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $cfg
+    }
+    function Query-Config($dir, $role='review') {
+        Push-Location -LiteralPath $dir
+        try {
+            $out = & $pwsh -NoProfile -File $ModelsScript -Role $role -Writer gpt-6.3-astra -Config (Resolve-Path -Relative $cfg) -Json 2>&1
+            $script:code = $LASTEXITCODE
+            $script:output = $out -join "`n"
+            $script:result = if (!$code) { $output | ConvertFrom-Json }
+        } finally { Pop-Location }
+    }
+    git init -q $repo
+    if ($LASTEXITCODE) { throw 'git init failed' }
+    git -C $repo -c user.name=fixture -c user.email=test@example.invalid commit -q --allow-empty -m init
+    if ($LASTEXITCODE) { throw 'fixture commit failed' }
+    git -C $repo worktree add -q --detach $linked HEAD
+    if ($LASTEXITCODE) { throw 'fixture worktree failed' }
+    $null = New-Item -ItemType Directory -Path $other, "$repo/src", "$linked/src"
+    $custom = 'models.project.json'
+    Save-Config $custom
+    Fresh | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $root $custom)
+    $trial = @{ version=1; roles=@{}; sameVendorFallback=@('review','review-high-risk')
+        optionOverrides=@(@{provider='codex'; options=@{serviceTier='priority'}}) }
+    foreach ($role in $trial.sameVendorFallback) {
+        $trial.roles[$role] = @(@{provider='codex'; model='gpt-6.3-astra'; effort=($role -eq 'review' ? 'medium' : 'high')})
+    }
+    Save $trial
+    foreach ($dir in $repo, "$repo/src", $linked, "$linked/src") {
+        Query-Config $dir
+        Check "custom table keeps cross-vendor review in $dir" ($code -eq 0 -and $result.Model -eq 'gemini-4-argon' -and !$result.SameVendorFallback)
+    }
+    Save-Config $custom $repo
+    Query-Config $linked
+    Check 'absolute project path matches linked checkout' ($code -eq 0 -and $result.Model -eq 'gemini-4-argon')
+    Push-Location -LiteralPath $linked
+    try {
+        Run @('-Writer', 'gpt-6.3-astra', '-Json')
+        Check 'explicit table bypasses project selection' ($code -eq 0 -and $result.Model -eq 'gpt-6.3-astra')
+    } finally { Pop-Location }
+    foreach ($role in $trial.sameVendorFallback) {
+        Query-Config $other $role
+        Check "sibling without override uses fast same-model $role" ($code -eq 0 -and $result.SameVendorFallback -and
+            $result.Model -eq 'gpt-6.3-astra' -and $result.Options.serviceTier -eq 'priority' -and
+            $result.Options.reasoningEffort -eq $trial.roles[$role][0].effort)
+    }
+    foreach ($bad in '', $null, 42, $table, '../models.json', 'missing.json') {
+        Save-Config $bad
+        Query-Config $linked
+        Check "invalid or missing project table fails closed ($bad)" ($code -eq 2 -and $output -match 'modelTable|找不到模型设置表')
+    }
+
     $d = Fresh; Save $d
     Run @('-Json')
     Check 'preferred and JSON fields' ($code -eq 0 -and $result.Role -eq 'review' -and $result.Provider -eq 'codex' -and $result.Model -eq 'gpt-6.1-sol' -and $result.Vendor -eq 'openai' -and $result.Effort -eq 'high' -and $result.EffortOption -eq 'reasoningEffort' -and $result.Skipped -is [array] -and $result.Skipped.Count -eq 0)
