@@ -15,6 +15,12 @@ $PwshExe = (Get-Command pwsh -CommandType Application | Select-Object -First 1).
 $inProcPwshDef = @'
 # Run 在同一个进程的 runspace 里执行；忙进程夹具模拟另一个会话，而非这个宿主的子进程。
 function Get-CimInstance {
+    if ($env:Q117_CIM_TRACE) {
+        Add-Content -LiteralPath $env:Q117_CIM_TRACE -Value $args[0]
+        if ($args[0] -eq 'Win32_Process' -and $env:Q117_PROCESS) {
+            [pscustomobject]@{ ProcessId=900117; ParentProcessId=0; CommandLine=$env:Q117_PROCESS }
+        }
+    }
     if ($env:Q103_FREE_MEMORY) {
         switch ($args[0]) {
             Win32_OperatingSystem {
@@ -104,9 +110,14 @@ function pwsh {
 }
 '@
 
+$legacyPolicy = @{
+    trunkNightOnly=$false; trunkMaxDailyRuns=0; trunkRetryOnFail=0
+    trunkDebounceMinutes=0; trunkCooldownMinutes=0; trunkGlobalCooldownMinutes=0
+}
 function Run([string[]]$more) {
     if (-not $script:q85Mode) {
         $c85 = Get-Content $cfg -Raw | ConvertFrom-Json -AsHashtable
+        foreach ($key in $legacyPolicy.Keys) { $c85[$key] = $legacyPolicy[$key] }
         $c85.trunkIdleMinutes = 0
         $c85 | ConvertTo-Json -Depth 12 | Set-Content $cfg -Encoding utf8NoBOM
         $env:AI_DEV_FLOW_TRUNK_NOW = (Get-Date).Date.AddHours(12).ToString('o')
@@ -128,6 +139,202 @@ function Run([string[]]$more) {
         }
         [pscustomobject]@{ Out = $lines; Text = ($lines -join "`n"); Code = $code }
     } finally { $ps.Dispose() }
+}
+
+# Q117 独立仓库与状态目录，直接验证未设置新配置时的行为。
+function Test-Q117 {
+    $dir = Join-Path $root 'q117'
+    $proj = Join-Path $dir 'repo'
+    $lock = Join-Path $dir 'trunk-check.lock'
+    $cfg = Join-Path $dir 'projects.json'
+    $daily = Join-Path $dir 'trunk-check-daily.json'
+    $history = Join-Path $dir 'trunk-check-local.json'
+    $ledger = Join-Path $proj '.agents/verify-ledger.jsonl'
+    $red = Join-Path $proj '.agents/trunk-red.json'
+    $log = Join-Path $proj '.agents/trunk-check.log'
+    $flaky = Join-Path $proj '.agents/trunk-flaky.jsonl'
+    $count = Join-Path $dir 'counts'
+    $null = New-Item -ItemType Directory -Path $proj
+    G init -q $proj
+    Set-Content (Join-Path $proj '.gitignore') '.agents/'
+    function Commit117($name) {
+        Set-Content (Join-Path $proj 'version.txt') $name
+        G -C $proj add -A
+        G -C $proj commit -qm $name
+    }
+    Commit117 initial
+    $item = @{name='甲'; path=$proj; trunkVerify="Add-Content '$count' first"}
+    $cfg117 = @{projects=@($item)}
+    function Run117($time, [string[]]$options) {
+        $env:AI_DEV_FLOW_TRUNK_NOW = $time
+        $cfg117 | ConvertTo-Json -Depth 6 | Set-Content $cfg
+        Run $options
+    }
+    function Entry117 { Get-Content $ledger -Tail 1 | ConvertFrom-Json }
+    function Count117($bucket) { [int](Get-Content $daily -Raw | ConvertFrom-Json -AsHashtable)["$proj|$bucket"] }
+
+    $mark = $env:AI_DEV_FLOW_BUSY_MARK
+    $env:AI_DEV_FLOW_BUSY_MARK = ''
+    $env:Q117_CIM_TRACE = Join-Path $dir 'cim'
+    $env:Q103_FREE_MEMORY = '10485760'
+    $env:Q117_PROCESS = 'pytest -q'
+    try {
+        $cfg117.projects += @{name='暂停'; status='暂停'; trunkVerify='exit 1'; trunkNightOnly=$false}
+        $cfg117.projects += @{name='未配'; trunkNightOnly=$false}
+        $r = Run117 '2026-12-01T12:00:00'
+        Check 'Q117 daytime exits before any CIM, CPU, state or verification' (
+            $r.Code -eq 0 -and $r.Text -match '01:00-06:00.*-ForceRun.*-Rerun' -and
+            -not (Test-Path $env:Q117_CIM_TRACE) -and -not (Test-Path $count) -and -not (Test-Path $daily) -and
+            -not (Test-Path (Join-Path $dir 'trunk-check-idle.json')))
+        $other = @{name='乙'; path=$proj; trunkNightOnly=$false; trunkVerify="Add-Content '$count' second"}
+        $cfg117.projects += $other
+        $r = Run117 '2026-12-01T12:00:00' @('-Project','甲')
+        Check 'Q117 project filter precedes observation' ($r.Text -match '白天跳过' -and -not (Test-Path $env:Q117_CIM_TRACE))
+        $r = Run117 '2026-12-01T12:00:00' @('-DryRun')
+        Check 'Q117 mixed projects honor night-only and foreground pytest' (
+            $r.Code -eq 0 -and $r.Text -match '甲 待跑.*仅夜间' -and $r.Text -match '乙 待跑.*本机忙.*pytest' -and $r.Text -notmatch '会跑')
+        $env:Q117_PROCESS = 'C:\Tools\MyRunner.exe --local-check'
+        $cfg117.trunkBusyProcessPatterns = @('[', 1, 'MyRunner\.exe\s+--local-check')
+        $r = Run117 '2026-12-01T12:00:00' @('-DryRun','-Project','乙')
+        Check 'Q117 custom patterns ignore invalid entries and still block' (
+            $r.Code -eq 0 -and $r.Text -match 'trunkBusyProcessPatterns 配置错误' -and $r.Text -match '本机忙.*MyRunner')
+        $null = $cfg117.Remove('trunkBusyProcessPatterns')
+        $r = Run117 '2026-12-01T12:00:00' @('-ForceRun','-Project','乙')
+        $r2 = Run117 '2026-12-01T12:00:00' @('-ForceRun')
+        $r3 = Run117 '2026-12-01T12:00:00' @('-ForceRun','-Project','甲')
+        Check 'Q117 manual selection and plain ForceRun bypass waits, preserve green and quota' (
+            $r.Code -eq 0 -and $r.Text -match '乙 .*：green' -and $r2.Text -match '甲 .*：green' -and
+            $r3.Text -match '账上是 green' -and ((Get-Content $count) -join ',') -eq 'second,first' -and -not (Test-Path $daily))
+        $conflict = & $PwshExe -NoProfile -File $Script -Config $cfg -Lock $lock -NotifyDryRun -Rerun 甲 -Project 乙 -DryRun 2>&1
+        Check 'Q117 conflicting selectors fail clearly' ($LASTEXITCODE -ne 0 -and "$conflict" -match '-Rerun 与 -Project')
+        $cfg117.projects = @($item)
+        $env:Q117_PROCESS = ''
+        $env:AI_DEV_FLOW_BUSY_MARK = $mark
+        Commit117 nightly
+        $r = Run117 '2026-12-02T01:30:00' @('-DryRun')
+        Check 'Q117 nightly dry run uses no quota' ($r.Text -match '会跑' -and -not (Test-Path $daily))
+        $r = Run117 '2026-12-02T01:30:00'
+        Check 'Q117 01:30 default night runs' ($r.Code -eq 0 -and $r.Text -match '：green' -and (Count117 '2026-12-02') -eq 1)
+        Commit117 sameNight
+        $r = Run117 '2026-12-02T02:00:00'
+        Check 'Q117 new tree blocked by daily limit' ($r.Text -match '每日上限' -and @(Get-Content $count).Count -eq 3)
+        $r = Run117 '2026-12-03T01:30:00'
+        Check 'Q117 next night resets quota' ($r.Text -match '：green' -and (Count117 '2026-12-03') -eq 1)
+        $item.trunkNightWindow = '23:00-06:00'
+        Commit117 crossMidnight
+        $r = Run117 '2026-12-04T23:30:00'
+        Commit117 afterMidnight
+        $r2 = Run117 '2026-12-05T02:00:00'
+        Check 'Q117 custom window shares quota across midnight' ($r.Text -match '：green' -and $r2.Text -match '每日上限')
+        $r = Run117 '2026-12-05T02:00:00' @('-Rerun','甲','-Project','甲')
+        Check 'Q117 manual rerun ignores full quota without incrementing' ($r.Text -match '：green' -and (Count117 '2026-12-04') -eq 1)
+        $null = $item.Remove('trunkNightWindow')
+
+        $item.trunkSetup = "Set-Content setup.ok ready; 'FAIL ignored setup output'"
+        $item.trunkVerify = @'
+if (!(Test-Path setup.ok)) { exit 8 }
+if ($env:AI_DEV_FLOW_TRUNK_RETRY -eq '1' -and (Test-Path first.ok)) { 'retry succeeded'; exit 0 }
+Set-Content first.ok ready
+1..6 | ForEach-Object { "FAILED test.py::case$_ - AssertionError" }
+exit 9
+'@
+        Set-Content $red '{}'
+        $r = Run117 '2026-12-06T02:00:00'
+        $entry = Entry117
+        $f = if (Test-Path $flaky) { Get-Content $flaky -Tail 1 | ConvertFrom-Json }
+        $last = Get-Content (Join-Path $proj '.agents/verify-last.json') -Raw | ConvertFrom-Json
+        Check 'Q117 flaky retry reuses setup and tree, clears red, records green without alert' (
+            $r.Code -eq 0 -and $r.Text -match '首次失败' -and $r.Text -match '自动复跑转绿.*trunk-flaky' -and
+            $r.Text -notmatch '主干全量红了' -and -not (Test-Path $red) -and (Get-Content $log -Raw) -match '自动复跑转绿' -and
+            $entry.result -eq 'green' -and $entry.where -eq '主干后台 本机（复跑转绿/flaky）' -and
+            $last.head -eq $entry.commit -and $last.seconds -eq $entry.seconds -and (Count117 '2026-12-06') -eq 1)
+        Check 'Q117 flaky JSONL includes samples, commands, times and identity' (
+            $f -and $f.time -eq [datetime]'2026-12-06T02:00:00' -and $f.commit -eq (git -C $proj rev-parse HEAD) -and
+            $f.tree -eq (git -C $proj rev-parse 'HEAD^{tree}') -and $f.command -ceq $item.trunkVerify -and
+            $f.retryCommand -ceq $item.trunkVerify -and $f.targeted -eq $false -and $f.initialExitCode -eq 9 -and
+            $f.initialSeconds -gt 0 -and $f.retrySeconds -gt 0 -and $f.failedSamples.Count -eq 5 -and
+            $f.failedSamples[0] -match 'case1' -and [IO.File]::ReadAllBytes($flaky)[0] -eq 123)
+        $null = $item.Remove('trunkSetup')
+        $item.trunkVerify = "'FAIL: a'; 'FAIL: a'; 'ERROR b'; exit 1"
+        $item.trunkRetryVerify = 'if ($env:AI_DEV_FLOW_TRUNK_RETRY -ne "1" -or $env:AI_DEV_FLOW_TRUNK_FAILED_ITEMS -cne "FAIL: a`nERROR b") { exit 7 }'
+        $r = Run117 '2026-12-07T02:00:00'
+        $f = if (Test-Path $flaky) { Get-Content $flaky -Tail 1 | ConvertFrom-Json }
+        Check 'Q117 targeted retry receives deduplicated lines and appends flaky record' (
+            $r.Text -match '：green' -and (Entry117).where -eq '主干后台 本机（定向复跑转绿/flaky）' -and
+            $f.targeted -and $f.retryCommand -ceq $item.trunkRetryVerify -and @(Get-Content $flaky).Count -eq 2)
+
+        $item.trunkVerify = "'FAIL first'; exit 2"
+        $item.trunkRetryVerify = "'FAIL second'; exit 3"
+        $r = Run117 '2026-12-08T02:00:00'
+        Check 'Q117 persistent failure records one red and keeps both attempts' (
+            $r.Code -eq 0 -and (Entry117).where -eq '主干后台 本机（复跑仍失败）' -and (Entry117).result -eq 'red' -and
+            (Test-Path $red) -and [regex]::Matches($r.Text,'title: .*主干全量红了').Count -eq 1 -and
+            (Get-Content $log -Raw) -match '(?s)FAIL first.*FAIL second' -and (Count117 '2026-12-08') -eq 1)
+        $item.trunkRetryOnFail = 0
+        $item.trunkVerify = "'FAIL disabled'; exit 1"
+        $item.trunkRetryVerify = 'exit 0'
+        $r = Run117 '2026-12-09T02:00:00'
+        Check 'Q117 retry disabled records first failure' ($r.Text -match '主干全量红了' -and $r.Text -notmatch '自动复跑' -and (Entry117).result -eq 'red')
+        $null = $item.Remove('trunkRetryOnFail')
+        $item.trunkSetup = 'exit 4'
+        $item.trunkVerify = "'setup failed'; exit 0"
+        $r = Run117 '2026-12-10T02:00:00'
+        Check 'Q117 setup never retried' ($r.Text -match '主干全量红了' -and $r.Text -notmatch '自动复跑' -and (Entry117).where -match 'trunkSetup')
+        $null = $item.Remove('trunkSetup')
+        Remove-Item $red
+        $item.trunkVerify = "'FAIL original'; exit 1"
+        $item.trunkRetryVerify = "'FAIL module: waiting for 7 GiB free memory timed out'; exit 1"
+        $r = Run117 '2026-12-11T02:00:00'
+        Check 'Q117 retry memory wait defers without quota or red' (
+            $r.Text -match '机器忙，没跑成.*内存' -and -not (Test-Path $red) -and (Count117 '2026-12-11') -eq 0)
+        $item.trunkRetryVerify = "'FAILED t.py::x - subprocess.TimeoutExpired: cmd'; '=== 1 failed in 2.0s ==='; exit 1"
+        $r = Run117 '2026-12-11T02:10:00'
+        Check 'Q117 retry timeout uses latest output and defers' ($r.Text -match '仅超时（1/3）' -and (Count117 '2026-12-11') -eq 0)
+        $item.trunkVerify = $item.trunkRetryVerify
+        $item.trunkRetryVerify = 'exit 0'
+        $r = Run117 '2026-12-11T02:20:00'
+        $r2 = Run117 '2026-12-11T02:30:00'
+        Check 'Q117 initial timeout skips automatic retry and does not use quota' (
+            $r.Text -match '仅超时（1/3）' -and $r2.Text -match '仅超时（2/3）' -and $r2.Text -notmatch '自动复跑' -and (Count117 '2026-12-11') -eq 0)
+        $r = Run117 '2026-12-11T02:40:00'
+        Check 'Q117 terminal timeout uses one quota' ($r.Text -match '主干全量红了' -and (Count117 '2026-12-11') -eq 1)
+
+        $null = $item.Remove('trunkRetryVerify')
+        $item.trunkVerify = "'cooldown'; exit 0"
+        $item.trunkNightOnly = $false
+        $cfg117.trunkIdleMinutes = 0
+        $r = Run117 '2026-12-11T04:15:00' @('-DryRun')
+        Check 'Q117 night bypasses cooldown but respects daily cap' ($r.Text -match '每日上限')
+        $item.trunkNightWindow = '00:00-01:00'
+        $item.trunkMaxDailyRuns = 0
+        $r = Run117 '2026-12-11T04:15:00' @('-DryRun')
+        Check 'Q117 project cooldown uses latest local finish time' (
+            $r.Text -match '项目冷却 180' -and [datetime](Get-Content $history -Raw | ConvertFrom-Json -AsHashtable)[$proj] -eq [datetime]'2026-12-11T02:40:00')
+        $item.trunkCooldownMinutes = 0
+        @{ other='2026-12-11T04:00:00'; $proj='2026-12-12T12:00:00' } | ConvertTo-Json | Set-Content $history
+        $r = Run117 '2026-12-11T04:15:00' @('-DryRun')
+        Check 'Q117 global cooldown across projects' ($r.Text -match '全局冷却 60')
+        $r = Run117 '2026-12-11T05:00:00' @('-DryRun')
+        Check 'Q117 future history ignored and exact cooldown accepted' ($r.Text -match '会跑')
+        $submitted = [datetime]::Parse((git -C $proj show -s --format=%cI HEAD))
+        $item.trunkNightWindow = if ($submitted.Hour -eq 0) { '12:00-13:00' } else { '00:00-01:00' }
+        $r = Run117 $submitted.ToString('o') @('-DryRun')
+        Check 'Q117 new commit waits for debounce' ($r.Text -match '新提交不足 20')
+        $item.trunkDebounceMinutes = 0
+        $cfg117.trunkGlobalCooldownMinutes = 0
+        $r = Run117 $submitted.ToString('o') @('-DryRun')
+        Check 'Q117 zero debounce disables gate' ($r.Text -match '会跑')
+        $cfg117 = @{projects=@(@{name='甲'; path=$proj; trunkVerify='exit 1'; trunkRetryVerify=12})
+            trunkNightOnly='false'; trunkNightWindow='25:00-27:00'; trunkMaxDailyRuns=-2; trunkRetryOnFail=0.5
+            trunkDebounceMinutes=-1; trunkCooldownMinutes='bad'; trunkGlobalCooldownMinutes=-1; trunkBusyProcessPatterns='bad'}
+        $r = Run117 '2026-12-12T12:00:00' @('-DryRun')
+        foreach ($k in @($cfg117.Keys | Where-Object { $_ -ne 'projects' }) + 'trunkRetryVerify') {
+            Check "Q117 invalid $k warns with safe defaults" ($r.Code -eq 0 -and $r.Text -match $k -and $r.Text -match '白天跳过.*01:00-06:00')
+        }
+    } finally {
+        $env:AI_DEV_FLOW_BUSY_MARK = $mark
+        Remove-Item Env:Q103_FREE_MEMORY,Env:Q117_CIM_TRACE,Env:Q117_PROCESS -ErrorAction SilentlyContinue
+    }
 }
 
 # #79：从实际脚本 AST 载入函数，不执行调度入口；变异只写临时新目录。
@@ -186,6 +393,30 @@ $hits79 = @(Find-TrunkProcesses $ps79 @('pwsh -NoProfile -File scripts/verify.ps
 Q79-Prove 'Q79 direct candidate verifier matches; self and descendants excluded' { $h = @(Find-TrunkProcesses $ps79 @('pwsh -NoProfile -File scripts/verify.ps1') 10); $h.Count -eq 1 -and $h[0] -match '进程 12：' } 'Find-TrunkProcesses' '$null'
 Q79-Prove 'Q79 CPU uses average not instantaneous spike' { -not (Get-TrunkCpuBusy @(0,0,100) 75) } 'Get-TrunkCpuBusy' "'busy'"
 Q79-Prove 'Q79 CPU threshold configurable' { [bool](Get-TrunkCpuBusy @(80,80,80) 75) -and -not (Get-TrunkCpuBusy @(80,80,80) 90) } 'Get-TrunkCpuBusy' "`$null"
+$fn117 = $ast79.Find({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Get-TrunkFailedItems' }, $true)
+. ([scriptblock]::Create($fn117.Extent.Text))
+# Q117 直接在生产函数上检查进程边界、子孙排除、样本长度和去重。
+foreach ($command117 in @('pytest -q','python -m pytest','C:\Tools\python.exe -m unittest discover',
+    '"C:\Program Files\dotnet\dotnet.exe" test --no-build','vitest run','jest','npx playwright test',
+    'npm.cmd test','pnpm run verify','yarn test','npx test','node C:\repo\node_modules\vitest\vitest.mjs',
+    'python scripts/select_tests.py','python -u .\scripts\run_python_tests.py','pwsh -File scripts/verify-all.ps1',
+    'pwsh -NoProfile -File tests/run-all.ps1','pwsh .\tests\example.tests.ps1','pwsh -File C:\repo\host-probe-x.ps1')) {
+    $procs117 = @(
+        @{ProcessId=12; ParentProcessId=11; CommandLine=$command117}
+        @{ProcessId=11; ParentProcessId=10; CommandLine=$command117}
+        @{ProcessId=10; ParentProcessId=0; CommandLine=$command117}
+        @{ProcessId=13; ParentProcessId=0; CommandLine=$command117}
+    )
+    $hits117 = @(Find-TrunkProcesses $procs117 @() 10)
+    Check "Q117 foreground $command117" ($hits117.Count -eq 1 -and $hits117[0] -match '进程 13：')
+}
+foreach ($cmd117 in @('code scripts/verify.ps1','git log --grep pytest','node jest-helper.js','dotnet testhost','npm run testdata','playwright install','python unrelated.py --jest')) {
+    Check "Q117 unrelated $cmd117" (-not (Find-TrunkProcesses @(@{ProcessId=1; ParentProcessId=0; CommandLine=$cmd117}) @() 10))
+}
+$lines117 = @('FAILED x - boom','ERROR y','FAIL: test (m.C)','ERROR: a','  Failed Name [1 ms]','FAIL step','FAIL step','PASS item')
+$items117 = @(Get-TrunkFailedItems $lines117)
+Check 'Q117 bounded failure extraction' ($items117.Count -eq 6 -and $items117[-1] -ceq 'FAIL step' -and
+    ((Get-TrunkFailedItems ($lines117 + ('FAIL ' + ('x' * 5000)))) -join [char]10).Length -eq 4000)
 $env:AI_DEV_FLOW_BUSY_MARK = $oldMark79
 
 $budget103 = '主干后台 本机（预算超时）'
@@ -237,9 +468,10 @@ try {
     $runs = { if (Test-Path -LiteralPath $count) { @(Get-Content -LiteralPath $count).Count } else { 0 } }
     $verify = "Add-Content -LiteralPath '$count' -Value (Get-Location).Path; if (Test-Path fail.txt) { exit 1 } else { exit 0 }"
     $cfg = Join-Path $root 'projects.json'
-    $writeCfg = { param($v, $s) @{ projects = @(@{ name = '项目'; path = $proj; status = '推进中'; trunkVerify = $v; trunkSetup = $s; trunkRemote = @{ host = 'ignored.invalid'; verify = 'exit 99' } }) } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $cfg -Encoding utf8NoBOM }
+    $writeCfg = { param($v, $s) ($legacyPolicy + @{ projects = @(@{ name = '项目'; path = $proj; status = '推进中'; trunkVerify = $v; trunkSetup = $s; trunkRemote = @{ host = 'ignored.invalid'; verify = 'exit 99' } }) }) | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $cfg -Encoding utf8NoBOM }
 
     $script:q85Mode = $true
+    if (-not $Q85Only) { Test-Q117 }
     $mark103 = $env:AI_DEV_FLOW_BUSY_MARK
     try {
         $env:AI_DEV_FLOW_BUSY_MARK = ''
@@ -360,6 +592,10 @@ try {
     # setup 预算用真实外部入口，避免进程内 pwsh 替身影响退出码和计时。
     $setupResult85 = @(& $PwshExe -NoProfile -File $Script -Config $cfg -Lock $lock -NotifyDryRun 2>&1)
     $setupExit85 = $LASTEXITCODE
+    if ($setupExit85 -ne 0 -or "$setupResult85" -notmatch '：green') {
+        "R85-3 外部入口退出 $setupExit85，输出 $setupResult85"
+        Get-Content -LiteralPath (Join-Path $proj '.agents/trunk-check.log') -Tail 10 -ErrorAction SilentlyContinue
+    }
     $setupEntry85 = Get-Content (Join-Path $proj '.agents/verify-ledger.jsonl') -Tail 1 | ConvertFrom-Json
     Check 'R85-3 setup may exceed verification-only budget' ($setupExit85 -eq 0 -and $setupEntry85.command -eq 'Write-Output setup-budget-verification' -and $setupEntry85.result -eq 'green' -and (Get-Content (Join-Path $proj '.agents/trunk-check.log') -Raw) -match '(?m)^setup-done\r?$')
     if ($Q85Only) { if ($fail) { exit 1 }; exit 0 }

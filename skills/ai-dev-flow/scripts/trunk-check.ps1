@@ -1,14 +1,21 @@
-﻿[CmdletBinding(PositionalBinding = $false)]
+[CmdletBinding(PositionalBinding = $false)]
 param(
     [string]$Config,
     [string]$Lock,
     [string]$Rerun,
+    [switch]$ForceRun,
+    [string]$Project,
     [switch]$DryRun,
     [switch]$NotifyDryRun
 )
 # 本机待跑只取当前最新主干；文档沿用绿树不等待。
-# trunkIdleMinutes=30：连续空闲后跑；trunkNightWindow="02:00-06:00"：夜里忙也跑；
-# trunkMaxAgeHours=24：超过此时间未跑（含从未跑）且本轮不忙就跑；-Rerun 绕过等待。
+# trunkNightOnly=true、trunkNightWindow="01:00-06:00"、trunkMaxDailyRuns=1：默认只在深夜跑一次。
+# 跨午夜按窗口开始日计数，-Lock 旁 trunk-check-daily.json 只计自动全量终局，0 取消上限。
+# 白天显式开启后，前台测试（含顶层 trunkBusyProcessPatterns）、负载、新提交和冷却优先让路：
+# trunkDebounceMinutes=20、trunkCooldownMinutes=180、trunkGlobalCooldownMinutes=60。
+# trunkIdleMinutes=30：连续空闲后跑；trunkMaxAgeHours=24：超过此时间未跑（含从未跑）且本轮不忙就跑。
+# trunkRetryOnFail=1：非超时测试失败原地再试一次，0 关闭。项目可用 trunkRetryVerify 定向复跑，
+# 读取 AI_DEV_FLOW_TRUNK_RETRY=1 和按行分隔的 AI_DEV_FLOW_TRUNK_FAILED_ITEMS。转绿记 .agents/trunk-flaky.jsonl。
 # trunkMinFreeMemGB=4（GiB）：本机可用内存门槛，支持项目级覆盖，0 禁用对应门槛。
 # -Lock 旁 trunk-check-idle.json 记录忙闲与连续空闲起点，trunk-check-local.json 记录本机尝试时间，
 # trunk-check-pending.json 为同树同类等待日志去重；DryRun 不写这些文件，打印所有待跑的决策。
@@ -24,12 +31,16 @@ param(
 # 跑绿了把用时写进 <项目>/.agents/verify-last.json（source 写 trunk-check）；红了在 <项目>/.agents/trunk-red.json 留记录并推一次手机。
 # 不叠跑：-Lock 文件（默认 %LOCALAPPDATA%\ai-dev-flow\trunk-check.lock）用独占新建拿锁，里面记持锁进程的 PID 和启动时间，进程不在了或启动时间对不上算陈旧锁；
 #   pwsh -NoProfile -File trunk-check.ps1 -Config <总览仓库>/projects.json [-DryRun]
-#   -Rerun <项目名>  这个项目主干这棵树红过或上次中断/记不进账的也重跑一次（skills/next/SKILL.md 第 1 节第 5 步）；绿过的不跑
+#   -Project <项目名>  只看指定项目
+#   -ForceRun  发版或封包前主动跑；与 -Rerun <项目名> 一样跳过等待和配额，红过、中断或记不进账也重跑，已绿跳过
 #   -DryRun  打印每个待跑项目本轮的决策和原因，不写状态、不跑、不发通知
 #   -NotifyDryRun  通知只打印不发（传 -DryRun 给 notify.ps1，测试用）
 # 退出码：0 这轮跑完或没有要跑的；1 脚本自己出错；全量红了也是 0（结果在账上和通知里）。
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
+if ($Rerun -and $Project -and $Rerun -ne $Project) { throw '-Rerun 与 -Project 必须指定同一个项目' }
+if ($Rerun) { $Project = $Rerun }
+$manual = $ForceRun -or $Rerun
 $here = $PSScriptRoot
 $ledgerScript = Join-Path $here 'verify-ledger.ps1'
 
@@ -74,7 +85,10 @@ function Normalize-TrunkCommand([string]$Command) {
     $Command = $Command -replace '^\s*(?:"[^"]*[\\/]pwsh\.exe"|[^\s"]*[\\/]pwsh\.exe)', 'pwsh' -replace '^pwsh\.exe\b', 'pwsh'
     (($Command -replace '["'']', '' -replace '\\', '/' -replace '(?<=^|\s)\./', '' -replace '\s+', ' ').Trim()).ToLowerInvariant()
 }
-function Find-TrunkProcesses($Processes, $Commands, [int]$SelfId) {
+function Find-TrunkProcesses($Processes, $Commands, [int]$SelfId, $Patterns = @()) {
+    # 只匹配可执行文件或解释器后的命令，避开编辑器打开测试文件、搜索源码和普通参数。
+    $runner = '^(?:(?:[a-z]:|//).*?/)?(?:pytest|python(?:\d+(?:\.\d+)?)?\s+-m\s+(?:pytest|unittest)|dotnet\s+test|vitest|jest|playwright\s+test|(?:npm|pnpm|yarn|npx)\s+(?:run\s+)?(?:test|verify))(?=\s|$)'
+    $scriptFile = '(?:^|/| )(?:(?:scripts/(?:select_tests|run_python_tests)\.py)|(?:scripts/verify[^/ ]*|tests/run-all|[^/ ]+\.tests|host-probe[^/ ]*)\.ps1)(?=\s|$)'
     $excluded = [Collections.Generic.HashSet[int]]::new()
     $null = $excluded.Add($SelfId)
     do {
@@ -87,7 +101,13 @@ function Find-TrunkProcesses($Processes, $Commands, [int]$SelfId) {
         if ($excluded.Contains([int]$pr.ProcessId)) { continue }
         $line = Normalize-TrunkCommand "$($pr.CommandLine)"
         $match = if ($env:AI_DEV_FLOW_BUSY_MARK) { $line.Contains($env:AI_DEV_FLOW_BUSY_MARK.ToLowerInvariant()) } else {
-            $line -match 'verify-ledger\.ps1.*-command' -or @($Commands | Where-Object {
+            $exec = $line -replace '\b(python[\d.]*|dotnet|pytest|vitest|jest|playwright|npm|pnpm|yarn|npx|node|powershell|pwsh)\.(?:exe|cmd|ps1)(?= |$)', '$1'
+            $exec = $exec -replace '^(?:.*?/)?cmd\.exe (?:/d )?(?:/s )?/c ', '' -replace '^(?:.*?/)?(?:npx|pnpm|yarn|npm exec) (?=(?:vitest|jest|playwright) )', ''
+            $exec -match $runner -or
+                ($exec -match '^(?:(?:[a-z]:|//).*?/)?node ' -and $exec -match '/(?:(?:vitest|jest)(?:\.m?js|/bin/jest\.js)|playwright/cli\.js test|(?:npm|npx)-cli\.js (?:run )?(?:test|verify))(?= |$)') -or
+                ($line -match $scriptFile -and $exec -match '^(?:(?:[a-z]:|//).*?/)?(?:(?:pwsh|powershell|python[\d.]*) |[^ ]+\.(?:ps1|py)(?: |$))') -or
+                ($Patterns -and @($Patterns | Where-Object { $_.IsMatch($pr.CommandLine) }).Count -gt 0) -or
+                $line -match 'verify-ledger\.ps1.*-command' -or @($Commands | Where-Object {
                 $cmd = Normalize-TrunkCommand $_
                 $cmd -and (' ' + $line + ' ').Contains(' ' + $cmd + ' ')
             }).Count -gt 0
@@ -113,7 +133,7 @@ function Get-TrunkFreeMemory {
 }
 function Get-LocalBusy {
     $processes = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue)
-    $hits = @(Find-TrunkProcesses $processes @($cfg.projects | Where-Object { $_.trunkVerify -is [string] } | ForEach-Object { $_.trunkVerify }) $PID)
+    $hits = @(Find-TrunkProcesses $processes @($cfg.projects | Where-Object { $_.trunkVerify -is [string] } | ForEach-Object { $_.trunkVerify }) $PID $busyPatterns)
     if ($hits) { return $hits }
     $memBusy = Get-TrunkMemBusy $freeKiB $minFreeMem
     if ($memBusy) { return $memBusy }
@@ -137,6 +157,39 @@ function Get-TrunkNumber([string]$Key, [double]$Default, [double]$Minimum, $Sett
     }
     $value
 }
+function Get-TrunkNow {
+    if ($env:AI_DEV_FLOW_TRUNK_NOW) { [datetime]::Parse($env:AI_DEV_FLOW_TRUNK_NOW) } else { Get-Date }
+}
+function Get-TrunkRunBucket([datetime]$Now, [timespan]$Start, [timespan]$End) {
+    if ($Start -gt $End -and $Now.TimeOfDay -lt $End) { $Now = $Now.AddDays(-1) }
+    $Now.Date.ToString('yyyy-MM-dd')
+}
+function Get-TrunkPolicy($Settings, $Defaults) {
+    $policy = $Defaults.Clone()
+    foreach ($key in $Defaults.Keys) {
+        if (-not $Settings.PSObject.Properties[$key]) { continue }
+        $v = $Settings.$key
+        $valid = switch ($key) {
+            'trunkNightOnly' { $v -is [bool] }
+            'trunkNightWindow' { $v -is [string] -and $v -match '^([01]\d|2[0-3]):[0-5]\d-([01]\d|2[0-3]):[0-5]\d\z' }
+            { $_ -like '*Minutes' } { ($v -is [long] -or $v -is [int] -or $v -is [double]) -and [double]::IsFinite($v) -and $v -ge 0 }
+            default { ($v -is [long] -or $v -is [int]) -and $v -ge 0 -and $v -le [int]::MaxValue }
+        }
+        if ($valid) { $policy[$key] = $v }
+        else { Write-Warning "$key 配置错误，使用默认值 $($Defaults[$key])" }
+    }
+    $policy
+}
+function Get-TrunkBusyPatterns($Settings) {
+    if (-not $Settings.PSObject.Properties['trunkBusyProcessPatterns']) { return }
+    if ($Settings.trunkBusyProcessPatterns -isnot [array]) { Write-Warning 'trunkBusyProcessPatterns 必须是正则数组，已跳过'; return }
+    foreach ($pattern in $Settings.trunkBusyProcessPatterns) {
+        if ($pattern -is [string] -and $pattern.Trim()) {
+            try { [regex]::new($pattern, 'IgnoreCase'); continue } catch [ArgumentException] { }
+        }
+        Write-Warning 'trunkBusyProcessPatterns 配置错误，已跳过无效项'
+    }
+}
 function Read-TrunkState([string]$File) {
     try { $v = Get-Content -LiteralPath $File -Raw -ErrorAction Stop | ConvertFrom-Json -AsHashtable -ErrorAction Stop; if ($v -is [System.Collections.IDictionary]) { return $v } } catch { }; @{}
 }
@@ -146,30 +199,51 @@ function Save-TrunkState([string]$File, $Value) {
 }
 # watch 每 15 分钟观察；容许 10 分钟调度延迟。超过 25 分钟的采样间隙不算连续空闲。
 function Update-LocalObservation {
-    $script:now = if ($env:AI_DEV_FLOW_TRUNK_NOW) { [datetime]::Parse($env:AI_DEV_FLOW_TRUNK_NOW) } else { Get-Date }
-    $script:night = if ($start -lt $end) { $now.TimeOfDay -ge $start -and $now.TimeOfDay -lt $end } else { $now.TimeOfDay -ge $start -or $now.TimeOfDay -lt $end }
+    $script:localEnvironment = @{ PYTHONUTF8='1'; PYTHONIOENCODING='utf-8'; AI_DEV_FLOW_TRUNK='1'; AI_DEV_FLOW_TRUNK_PARALLEL="$parallel" }
+    if ($manual) { return }
     $script:busyNow = @(Get-LocalBusy)
     $state = Read-TrunkState $idleFile
     $script:idleSince = $now
     $previous = [datetime]::MinValue; $since = [datetime]::MinValue
     if (-not $busyNow -and $state.busy -eq $false -and [datetime]::TryParse("$($state.observed)", [ref]$previous) -and [datetime]::TryParse("$($state.idleSince)", [ref]$since) -and $since -le $previous -and $previous -le $now -and ($now - $previous).TotalMinutes -le 25) { $script:idleSince = $since }
     if (-not $DryRun) { Save-TrunkState $idleFile @{ observed=$now.ToString('o'); busy=[bool]$busyNow; idleSince=$idleSince.ToString('o') } }
-    $script:localEnvironment = @{ PYTHONUTF8='1'; PYTHONIOENCODING='utf-8'; AI_DEV_FLOW_TRUNK='1'; AI_DEV_FLOW_TRUNK_PARALLEL="$parallel" }
     if ($busyNow) { $script:localEnvironment.AI_DEV_FLOW_MACHINE_BUSY = '1' }
 }
 function Get-LocalDecision($Pick) {
-    if ($Rerun) { return @{ Run=$true; Kind='manual'; Reason='手动重跑' } }
+    if ($manual) { return @{ Run=$true; Kind='manual'; Reason='手动重跑' } }
+    $policy = $Pick.Policy
+    if ($policy.trunkNightOnly -and -not $Pick.Night) {
+        return @{ Run=$false; Kind='night'; Reason="仅夜间 $($policy.trunkNightWindow) 自动跑" }
+    }
+    if ($policy.trunkMaxDailyRuns -gt 0 -and $dailyHistory[$Pick.DailyKey] -ge $policy.trunkMaxDailyRuns) {
+        return @{ Run=$false; Kind='daily'; Reason="已达每日上限 $($policy.trunkMaxDailyRuns) 次" }
+    }
     $projectMemBusy = Get-TrunkMemBusy $freeKiB $Pick.MinFreeMemGB
-    if ($night) { return @{ Run=$true; Kind='night'; Reason='保底时段'; ProjectMemBusy=[bool]$projectMemBusy } }
+    if ($Pick.Night) { return @{ Run=$true; Kind='night'; Reason='保底时段'; ProjectMemBusy=[bool]$projectMemBusy } }
     if ($busyNow) { return @{ Run=$false; Kind='busy'; Reason="跳过：本机忙：$($busyNow -join '；')，等下一轮" } }
     if ($projectMemBusy) { return @{ Run=$false; Kind='busy'; Reason="跳过：本机忙：$projectMemBusy，等下一轮" } }
+    if ($policy.trunkDebounceMinutes -gt 0) {
+        $commitTime = git -C $Pick.Path show -s --format=%cI $Pick.Sha
+        $submitted = [datetime]::Parse($commitTime)
+        if ($submitted -le $now -and ($now - $submitted).TotalMinutes -lt $policy.trunkDebounceMinutes) {
+            return @{ Run=$false; Kind='debounce'; Reason="新提交不足 $($policy.trunkDebounceMinutes) 分钟，等攒批" }
+        }
+    }
     $last = [datetime]::MinValue
     foreach ($e in @(Get-TrunkEntries $Pick.Path | Where-Object { $_.where -like '主干后台 本机*' })) {
         $t = [datetime]::MinValue
-        if ([datetime]::TryParse("$($e.time)", [ref]$t) -and $t -gt $last) { $last = $t }
+        if ([datetime]::TryParse("$($e.time)", [ref]$t) -and $t -le $now -and $t -gt $last) { $last = $t }
     }
     $t = [datetime]::MinValue
-    if ([datetime]::TryParse("$($localHistory[$Pick.Path])", [ref]$t) -and $t -gt $last) { $last = $t }
+    if ([datetime]::TryParse("$($localHistory[$Pick.Path])", [ref]$t) -and $t -le $now -and $t -gt $last) { $last = $t }
+    if ($last -gt [datetime]::MinValue -and ($now - $last).TotalMinutes -lt $policy.trunkCooldownMinutes) {
+        return @{ Run=$false; Kind='cooldown'; Reason="项目冷却 $($policy.trunkCooldownMinutes) 分钟" }
+    }
+    foreach ($stamp in $localHistory.Values) {
+        if ([datetime]::TryParse("$stamp", [ref]$t) -and $t -le $now -and ($now - $t).TotalMinutes -lt $policy.trunkGlobalCooldownMinutes) {
+            return @{ Run=$false; Kind='global'; Reason="全局冷却 $($policy.trunkGlobalCooldownMinutes) 分钟" }
+        }
+    }
     if (($now - $last).TotalHours -gt $maxAge) { return @{ Run=$true; Kind='age'; Reason="超过 $maxAge 小时未跑，本轮不忙" } }
     $minutes = [math]::Max(0, ($now - $idleSince).TotalMinutes)
     if ($minutes -ge $idleMinutes) { return @{ Run=$true; Kind='idle'; Reason="已连续空闲 $([int]$minutes)/$idleMinutes 分钟" } }
@@ -205,7 +279,18 @@ function Get-DocumentGreen([string]$Path, [string]$Tree, [string]$Command) {
     if ($LASTEXITCODE -or @($paths | Where-Object { $_ -notmatch '\.(md|markdown)$' }).Count) { return }
     $green
 }
-function Invoke-LocalVerify([string]$Command, [int]$TimeoutSeconds, $OutputLines) {
+function Get-TrunkFailedItems($Lines) {
+    $seen = [Collections.Generic.HashSet[string]]::new()
+    $remaining = 4000
+    foreach ($line in $Lines) {
+        $item = ($line -replace '\x1b\[[0-9;]*m|\x00', '').Trim()
+        if ($item -notmatch '^(?:FAILED|ERROR|FAIL):?\s+\S' -or -not $seen.Add($item)) { continue }
+        $item.Substring(0, [math]::Min($item.Length, $remaining))
+        $remaining -= $item.Length + 1
+        if ($remaining -le 0 -or $seen.Count -ge 100) { break }
+    }
+}
+function Invoke-LocalVerify([string]$Command, [int]$TimeoutSeconds, $OutputLines, [string[]]$FailedItems) {
     $si = [Diagnostics.ProcessStartInfo]::new()
     $si.FileName = (Get-Command pwsh -CommandType Application | Select-Object -First 1).Source
     $si.UseShellExecute = $false
@@ -217,6 +302,14 @@ function Invoke-LocalVerify([string]$Command, [int]$TimeoutSeconds, $OutputLines
     if (-not $localEnvironment) { $localEnvironment = @{ PYTHONUTF8='1'; PYTHONIOENCODING='utf-8' } }
     foreach ($entry in $localEnvironment.GetEnumerator()) {
         if (-not $si.Environment.ContainsKey($entry.Key)) { $si.Environment[$entry.Key] = $entry.Value }
+    }
+    # 这两个标志只属于复跑子进程，避免父进程残留值影响首跑。
+    if ($PSBoundParameters.ContainsKey('FailedItems')) {
+        $si.Environment['AI_DEV_FLOW_TRUNK_RETRY'] = '1'
+        $si.Environment['AI_DEV_FLOW_TRUNK_FAILED_ITEMS'] = $FailedItems -join "`n"
+    } else {
+        $null = $si.Environment.Remove('AI_DEV_FLOW_TRUNK_RETRY')
+        $null = $si.Environment.Remove('AI_DEV_FLOW_TRUNK_FAILED_ITEMS')
     }
     # 前置初始化保留原命令文本，项目仍可自行覆盖编码。
     $encodingPrelude = '(Get-Process -Id $PID).PriorityClass = ''BelowNormal''; [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); [Console]::InputEncoding = [Text.UTF8Encoding]::new($false); $OutputEncoding = [Text.UTF8Encoding]::new($false);' + "`n"
@@ -300,12 +393,14 @@ function Complete-LedgerAndEffects {
         [System.Collections.Generic.List[string]]$OutLines,
         [bool]$AppendLog,
         [ref]$RecordedRef,
-        [switch]$Inherited
+        [switch]$Inherited,
+        $TimeoutLines = $OutLines
     )
     $OutLines.Add("退出码 $Code，$Sec 秒")
     Write-TrunkLog $LogPath $OutLines $AppendLog
-    if (Test-TimeoutOnly $Code $OutLines $Where) {
-        if ($OutLines | Where-Object { Test-MemoryWaitLine $_ } | Select-Object -First 1) {
+    # 复跑只看最后一次的超时证据，日志仍保留两次输出。
+    if (Test-TimeoutOnly $Code $TimeoutLines $Where) {
+        if ($TimeoutLines | Where-Object { Test-MemoryWaitLine $_ } | Select-Object -First 1) {
             $msg = '机器忙，没跑成：等待可用内存超时，下一轮重跑'
             Write-TrunkLog $LogPath @($msg) $true
             "$($Pick.Name)：$msg"
@@ -325,6 +420,11 @@ function Complete-LedgerAndEffects {
             if ($RecordedRef) { $RecordedRef.Value = $false }
             return
         }
+    }
+    # 只有走到终局的自动全量占配额，记不进账也算一次。
+    if (-not $Inherited -and -not $manual) {
+        $dailyHistory[$Pick.DailyKey] = [int]$dailyHistory[$Pick.DailyKey] + 1
+        Save-TrunkState $dailyFile $dailyHistory
     }
     $res = if ($Code -eq 0) { 'green' } else { 'red' }
     $null = pwsh -NoProfile -File $ledgerScript -Repo $Pick.Path -Record -Rev $Pick.Sha -Result $res -For $VerifyCmd -Seconds $Sec -Where $Where
@@ -356,6 +456,33 @@ function Complete-LedgerAndEffects {
     if ($RecordedRef) { $RecordedRef.Value = $recorded }
 }
 
+$cfg = Get-Content -LiteralPath $Config -Raw -Encoding UTF8 | ConvertFrom-Json
+$now = Get-TrunkNow
+$defaults = Get-TrunkPolicy $cfg @{
+    trunkNightOnly=$true; trunkNightWindow='01:00-06:00'; trunkMaxDailyRuns=1; trunkRetryOnFail=1
+    trunkDebounceMinutes=20; trunkCooldownMinutes=180; trunkGlobalCooldownMinutes=60
+}
+$busyPatterns = @(Get-TrunkBusyPatterns $cfg)
+$candidates = @(foreach ($p in $cfg.projects) {
+    if ($p.status -eq '暂停' -or -not "$($p.trunkVerify)".Trim() -or ($Project -and $p.name -ne $Project)) { continue }
+    $policy = Get-TrunkPolicy $p $defaults
+    $start, $end = $policy.trunkNightWindow.Split('-') | ForEach-Object { [timespan]::Parse($_) }
+    $night = if ($start -lt $end) { $now.TimeOfDay -ge $start -and $now.TimeOfDay -lt $end } else { $now.TimeOfDay -ge $start -or $now.TimeOfDay -lt $end }
+    $retryVerify = ''
+    if ($p.PSObject.Properties['trunkRetryVerify']) {
+        if ($p.trunkRetryVerify -is [string] -and $p.trunkRetryVerify.Trim()) { $retryVerify = $p.trunkRetryVerify }
+        else { Write-Warning 'trunkRetryVerify 配置错误，将复跑原命令' }
+    }
+    @{ Item=$p; Policy=$policy; Night=$night; Bucket=(Get-TrunkRunBucket $now $start $end); RetryVerify=$retryVerify }
+})
+if (-not $candidates.Count) { '没有要跑的：没有匹配且配了 trunkVerify、没暂停的项目'; exit 0 }
+# 项目可单独设夜窗，按筛选后的实际候选判断，白天不做 WMI、CPU 采样或逐仓 Git 查询。
+if (-not $manual -and -not ($candidates | Where-Object { $_.Night -or -not $_.Policy.trunkNightOnly })) {
+    $windows = ($candidates.Policy.trunkNightWindow | Sort-Object -Unique) -join '、'
+    "白天跳过：仅夜间 $windows 自动跑；发版或封包前用 -ForceRun，可用 -Rerun <项目名> 重跑"
+    exit 0
+}
+
 if ($DryRun) { if (Test-LockLive) { "跳过：另一轮全量还在跑（$Lock）"; exit 0 } }
 elseif (-not (Enter-Lock)) { "跳过：另一轮全量还在跑（$Lock）"; exit 0 }
 try {
@@ -380,18 +507,16 @@ try {
     }
 
     $skipped = @(if (Test-Path -LiteralPath $noRecord) { Get-Content -LiteralPath $noRecord -Encoding UTF8 })
-    $cfg = Get-Content -LiteralPath $Config -Raw -Encoding UTF8 | ConvertFrom-Json
     $idleMinutes = Get-TrunkNumber 'trunkIdleMinutes' 30 0
     $maxAge = Get-TrunkNumber 'trunkMaxAgeHours' 24 0
     $minFreeMem = Get-TrunkNumber 'trunkMinFreeMemGB' 4 0
-    $freeKiB = if (-not $env:AI_DEV_FLOW_BUSY_MARK -and ($minFreeMem -gt 0 -or
+    $freeKiB = if (-not $manual -and -not $env:AI_DEV_FLOW_BUSY_MARK -and ($minFreeMem -gt 0 -or
         ($cfg.projects | Where-Object { $null -ne $_.trunkMinFreeMemGB -and $_.trunkMinFreeMemGB -ne 0 } | Select-Object -First 1))) {
         Get-TrunkFreeMemory
     }
     $parallel = Get-TrunkNumber 'trunkParallel' ([math]::Max(1, [math]::Floor([Environment]::ProcessorCount / 2))) 1
-    $window = if ($null -eq $cfg.trunkNightWindow) { '02:00-06:00' } else { "$($cfg.trunkNightWindow)" }
-    if ($window -notmatch '^([01]\d|2[0-3]):[0-5]\d-([01]\d|2[0-3]):[0-5]\d$') { Write-Warning 'trunkNightWindow 配置错误，使用默认值 02:00-06:00'; $window = '02:00-06:00' }
-    $start, $end = $window.Split('-') | ForEach-Object { [timespan]::Parse($_) }
+    $dailyFile = Join-Path $lockDir 'trunk-check-daily.json'
+    $dailyHistory = Read-TrunkState $dailyFile
     $idleFile = Join-Path $lockDir 'trunk-check-idle.json'
     $localFile = Join-Path $lockDir 'trunk-check-local.json'
     $pendingFile = Join-Path $lockDir 'trunk-check-pending.json'
@@ -402,12 +527,10 @@ try {
     $ranAny = $false
     $localBusyBlocked = $false
 
-    foreach ($p in @($cfg.projects)) {
-        if ($p.status -eq '暂停') { continue }
-        $localVerify = if ($p.trunkVerify -is [string]) { $p.trunkVerify } elseif ($null -eq $p.trunkVerify) { '' } else { "$($p.trunkVerify)" }
+    foreach ($candidate in $candidates) {
+        $p = $candidate.Item
+        $localVerify = [string]$p.trunkVerify
         $effectiveVerify = $localVerify
-        if (-not $effectiveVerify) { continue }
-        if ($Rerun -and $p.name -ne $Rerun) { continue }
         $path = if ([IO.Path]::IsPathRooted($p.path)) { $p.path } else { Join-Path $cfgDir $p.path }
         if (-not (Test-Path -LiteralPath $path)) { $why.Add("$($p.name)：目录不在"); continue }
         $null = git -C $path check-ignore -q .agents/verify-ledger.jsonl 2>$null
@@ -421,12 +544,12 @@ try {
         $tree = "$tree".Trim()
 
         $effCmdKey = Get-CmdKey $effectiveVerify
-        if (-not $Rerun -and "$path|$tree|$effCmdKey" -in $skipped) {
+        if (-not $manual -and "$path|$tree|$effCmdKey" -in $skipped) {
             $why.Add("$($p.name)：主干 $($sha.Substring(0, 7)) 上次跑完记不进账或曾中断，不再跑")
             continue
         }
         $lj = try { (pwsh -NoProfile -File $ledgerScript -Repo $path -Check -Rev $sha -For $effectiveVerify -Json) -join "`n" | ConvertFrom-Json } catch { $null }
-        if ($lj -and $lj.last -and -not ($Rerun -and $lj.last.result -eq 'red')) {
+        if ($lj -and $lj.last -and -not ($manual -and $lj.last.result -eq 'red')) {
             $why.Add("$($p.name)：主干 $($sha.Substring(0, 7)) 账上是 $($lj.last.result)")
             continue
         }
@@ -441,10 +564,15 @@ try {
             TimeoutSeconds = if ($null -ne $p.trunkTimeoutSeconds) { [int]$p.trunkTimeoutSeconds } else { 1800 }
             MinFreeMemGB = Get-TrunkNumber 'trunkMinFreeMemGB' $minFreeMem 0 $p
             Setup       = [string]$p.trunkSetup
+            Policy      = $candidate.Policy
+            Night       = $candidate.Night
+            DailyKey    = "$path|$($candidate.Bucket)"
+            RetryOnFail = $candidate.Policy.trunkRetryOnFail
+            RetryVerify = $candidate.RetryVerify
         }
 
         if ($pick.TimeoutSeconds -lt 1 -or $pick.TimeoutSeconds -gt 86400) { throw 'trunkTimeoutSeconds 必须在 1..86400 秒之间' }
-        $inherited = if (-not $Rerun) { Get-DocumentGreen $path $tree $effectiveVerify }
+        $inherited = if (-not $manual) { Get-DocumentGreen $path $tree $effectiveVerify }
         if ($inherited) {
             $source = "主干后台 沿用 树 $($inherited.tree) 提交 $($inherited.commit)"
             if ($DryRun) { "会沿用：$($pick.Name) $source"; $ranAny = $true; continue }
@@ -473,8 +601,6 @@ try {
 
         if ($runLocal) {
             $ranAny = $true
-            $localHistory[$pick.Path] = $now.ToString('o')
-            Save-TrunkState $localFile $localHistory
             $localCmdKey = Get-CmdKey $pick.LocalVerify
             [IO.File]::WriteAllText($inFlight, "$($pick.Path)|$($pick.Tree)|$localCmdKey|$($pick.Name)|$($pick.Sha)`n", [Text.UTF8Encoding]::new($false))
             $wt = Join-Path $pick.Path '.agents/trunk-check'
@@ -485,6 +611,7 @@ try {
             try {
                 $sw = [Diagnostics.Stopwatch]::StartNew()
                 $code = 0; $where = '主干后台 本机'
+                $timeoutLines = $out
                 Push-Location -LiteralPath $wt
                 try {
                     if ($pick.Setup) {
@@ -494,18 +621,58 @@ try {
                     }
                     if (-not $code) {
                         $out.Add("> $($pick.LocalVerify)")
+                        # 仅从本次验证的实际输出识别超时和失败项，排除准备步骤和命令文本。
+                        $verifyOut = [Collections.Generic.List[string]]::new()
                         $sw.Restart()
-                        $code = Invoke-LocalVerify $pick.LocalVerify $pick.TimeoutSeconds $out
+                        $code = Invoke-LocalVerify $pick.LocalVerify $pick.TimeoutSeconds $verifyOut
                         $sw.Stop()
-                        if ($code -eq 124 -and $out.Contains("__TRUNK_LOCAL_BUDGET_TIMEOUT__=$($pick.TimeoutSeconds)")) { $where = '主干后台 本机（预算超时）' }
+                        $out.AddRange($verifyOut)
+                        $timeoutLines = $verifyOut
+                        if ($code -eq 124 -and $verifyOut.Contains("__TRUNK_LOCAL_BUDGET_TIMEOUT__=$($pick.TimeoutSeconds)")) { $where = '主干后台 本机（预算超时）' }
+                        if ($code -ne 0 -and $pick.RetryOnFail -gt 0 -and -not (Test-TimeoutOnly $code $verifyOut $where)) {
+                            $initialSeconds = $sw.Elapsed.TotalSeconds
+                            $failed = @(Get-TrunkFailedItems $verifyOut)
+                            $retryCommand = if ($pick.RetryVerify) { $pick.RetryVerify } else { $pick.LocalVerify }
+                            $message = "首次失败（退出码 $code），自动复跑一次"
+                            $out.Add($message)
+                            "$($pick.Name)：$message"
+                            $out.Add("> $retryCommand")
+                            $retryOut = [Collections.Generic.List[string]]::new()
+                            $sw.Start()
+                            $retryCode = Invoke-LocalVerify $retryCommand $pick.TimeoutSeconds $retryOut -FailedItems $failed
+                            $sw.Stop()
+                            $out.AddRange($retryOut)
+                            $timeoutLines = $retryOut
+                            $where = '主干后台 本机（复跑仍失败）'
+                            if ($retryCode -eq 0) {
+                                $where = if ($pick.RetryVerify) { '主干后台 本机（定向复跑转绿/flaky）' } else { '主干后台 本机（复跑转绿/flaky）' }
+                                $flaky = [ordered]@{
+                                    time=(Get-TrunkNow).ToString('o'); commit=$pick.Sha; tree=$pick.Tree
+                                    command=$pick.LocalVerify; retryCommand=$retryCommand; targeted=[bool]$pick.RetryVerify
+                                    initialExitCode=$code; initialSeconds=[math]::Round($initialSeconds, 3)
+                                    retrySeconds=[math]::Round($sw.Elapsed.TotalSeconds - $initialSeconds, 3)
+                                    failedSamples=@($failed | Select-Object -First 5)
+                                }
+                                $flaky | ConvertTo-Json -Compress | Add-Content -LiteralPath (Join-Path $pick.Path '.agents/trunk-flaky.jsonl') -Encoding utf8NoBOM
+                                $message = '自动复跑转绿，已记入 .agents/trunk-flaky.jsonl'
+                                $out.Add($message)
+                                "$($pick.Name)：$message"
+                            } elseif ($retryCode -eq 124 -and (Test-TimeoutOnly $retryCode $retryOut '主干后台 本机（预算超时）')) {
+                                $where = '主干后台 本机（预算超时）'
+                            }
+                            $code = $retryCode
+                        }
                     }
                 }
                 finally { Pop-Location }
                 $sec = [int][math]::Round($sw.Elapsed.TotalSeconds)
                 $recorded = $false
-                Complete-LedgerAndEffects -Pick $pick -VerifyCmd $pick.LocalVerify -Code $code -Sec $sec -Where $where -LogPath $log -OutLines $out -AppendLog $appendLog -RecordedRef ([ref]$recorded)
+                # 冷却从全量结束算起，长任务不会刚跑完就再次启动。
+                $localHistory[$pick.Path] = (Get-TrunkNow).ToString('o')
+                Save-TrunkState $localFile $localHistory
+                Complete-LedgerAndEffects -Pick $pick -VerifyCmd $pick.LocalVerify -Code $code -Sec $sec -Where $where -LogPath $log -OutLines $out -AppendLog $appendLog -RecordedRef ([ref]$recorded) -TimeoutLines $timeoutLines
                 Remove-Item -LiteralPath $inFlight -Force -ErrorAction SilentlyContinue
-                if ($Rerun -and $recorded) {
+                if ($manual -and $recorded) {
                     $nrKey = "$($pick.Path)|$($pick.Tree)|$localCmdKey"
                     $keep = @($skipped | Where-Object { $_ -ne $nrKey })
                     if ($keep.Count -ne $skipped.Count) { [IO.File]::WriteAllLines($noRecord, $keep, [Text.UTF8Encoding]::new($false)) }

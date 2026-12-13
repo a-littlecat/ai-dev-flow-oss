@@ -6,9 +6,9 @@
 
 Quality rests on machines, not on process or questions:
 
-- **A project-owned verify command** decides right or wrong. Before merging, only the tests the diff touches run; the full suite runs in the background when the machine is idle.
-- **Risk-tiered independent review.** Single low-risk work runs directly and self-verifies while non-conflicting multi-item work can fan out in parallel under the central toggle; high-risk code and rule/authorization changes require independent review (separate routine and high-risk roles resolved from the central model table). Reviews are cross-vendor by default, falling back to a fresh same-vendor session only when explicitly enabled via `sameVendorFallback` and no cross-vendor candidate is available.
-- **On-demand multi-model council & event-driven retrospectives.** Trigger 3-vendor blind reviews for major architecture decisions and run retrospectives/north-star checks on rework or milestones instead of rigid calendars.
+- **Targeted verification.** Check results against the exact revision under review. Automated full runs default to one per project per night, with configurable retries.
+- **Risk-tiered independent review.** Choose the reviewer by risk and verify the recorded results. Use a fresh session with the same vendor only when explicitly allowed and no other vendor is available.
+- **On-demand multi-model councils.** Portfolio and project reviews follow [one procedure](skills/ai-dev-flow/reference.md) in section 2. Recommendations cite evidence and are checked against later outcomes.
 - **Stop when the premise breaks.** When measured numbers show the approach does not work, the agent notifies you instead of piling on patches.
 
 Reversible work is not paused to ask "should I?": the agent does it and shows the result; you can overturn it afterwards.
