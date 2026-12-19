@@ -1,4 +1,4 @@
-[CmdletBinding(PositionalBinding = $false)]
+﻿[CmdletBinding(PositionalBinding = $false)]
 param(
     [string[]]$Branch = @(),
     [string]$Trunk,
@@ -6,7 +6,7 @@ param(
     [int]$IdleMinutes = 60,
     [switch]$DryRun
 )
-# 合并后清理（land.md 第 6 节）：删已经合进主干、没有未提交改动的 worktree 和分支。/next 每项合并后调用，合并的会话不用记。
+# 合并后清理（land.ps1 合并成功后自动调用）：删已经合进主干、没有未提交改动的 worktree（含仓库外如 ~/.t3/worktrees）和分支。
 #   pwsh -NoProfile -File <skill>/scripts/cleanup.ps1 -Branch <刚合并的分支> [-Trunk main] [-Repo <项目目录>] [-DryRun]
 #   -Branch       刚合并的分支（可以几个）：它的 worktree 不看"最近有没有动静"，直接按下面的条件删
 #   -Trunk        主干。不给时取 origin/HEAD，没有就取 main 或 master（两个都有时取主检出所在的那个）；判断不了，或主检出不在主干上，退出 2，不猜
@@ -16,10 +16,10 @@ param(
 # 里面没有嵌套别的 worktree；没上锁；不是当前所在目录；没有还在跑的派活；claude agents 里没有会话在里面；目录没被别的进程占用。
 # 分支只删已合进主干的；主干、origin/HEAD 指的分支和长期分支（$longLived）不删，列出来，要删手工删。
 # 用 git worktree remove 和 git branch -d，不加 --force、不用 -D，Git 拒绝的就留着并说明。没合并的一律不动；有分支的也不列，
-# 分离头的列出来不删：多半是审查用过、候选后来改写了的临时 worktree（verify.md 第 4 节），没有分支名，不列就没人看得见。
+# 分离头的列出来不删：多半是审查用过、候选后来改写了的临时 worktree，没有分支名，不列就没人看得见。
 # 它们过同样的检查（锁、派活、会话、改动、被忽略的文件、最近有动静）才附删除命令，命中一项只写原因。
-# 项目 AGENTS.md 写了"不自动清理"的什么也不做（land.md 第 6 节）。
-# 目录已经不在的 worktree 记录用 git worktree prune 清掉。审查 worktree 里留着未跟踪证据的，由 dispatch.ps1 -CleanReviews 处理。
+# 项目 AGENTS.md 写了"不自动清理"的什么也不做。
+# 目录已经不在的 worktree 记录用 git worktree prune 清掉。留着未跟踪证据的分离头审查 worktree 会列出来，确认不要后手工清理。
 # 退出码：0 做完了（有留着的也是 0）；1 试占用时目录没能改回原名（这次或上次留下的），输出里写着现在在哪，要手工改回，改回前不清任何记录；2 参数或仓库不对。
 $ErrorActionPreference = 'Stop'
 # git status 默认会刷新 index，这个脚本一跑，所有 worktree 都成了"刚有动静"。
@@ -60,6 +60,7 @@ if (-not $Trunk) {
 $trunkSha = Git-Out $main.Path @('rev-parse', '--verify', '--quiet', "$Trunk^{commit}")
 if ($trunkSha.Code -or -not $trunkSha.Out) { [Console]::Error.WriteLine("cleanup.ps1: 找不到主干：$Trunk"); exit 2 }
 $trunkSha = $trunkSha.Out[0]
+$Branch = @($Branch | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
 foreach ($b in $Branch) {
     if ((Git-Out $main.Path @('rev-parse', '--verify', '--quiet', "refs/heads/$b")).Code -and -not ($trees | Where-Object Branch -eq $b)) { "注意：没有分支 $b（可能已经删了）" }
 }
@@ -175,7 +176,7 @@ foreach ($t in @($trees | Select-Object -Skip 1 | Where-Object { -not $_.Prunabl
 # 还挂着 worktree 的分支 Git 不让删，这里也不试；刚删了 worktree 的才算空出来。
 $held = @{}
 foreach ($t in @(Read-Trees $main.Path)) { if ($t.Branch -and -not ($DryRun -and $gone[$t.Branch])) { $held[$t.Branch] = $true } }
-foreach ($b in (Git-Out $main.Path @('branch', '--merged', $trunkSha, '--format=%(refname:short)')).Out | Where-Object { $_ -and $_ -ne $Trunk }) {
+foreach ($b in (Git-Out $main.Path @('branch', '--merged', $trunkSha, '--format=%(refname:lstrip=2)')).Out | Where-Object { $_ -and $_ -ne $Trunk }) {
     if ($held[$b] -or $failed[$b]) { continue }
     if ($b -eq $originHead -or $b -match $longLived) { $kept.Add("分支 $b：长期分支，要删手工删"); continue }
     if ($DryRun) { "会删分支：$b"; $removedBranches++; continue }

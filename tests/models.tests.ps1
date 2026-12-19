@@ -57,7 +57,7 @@ try {
     git -C $repo worktree add -q --detach $linked HEAD
     if ($LASTEXITCODE) { throw 'fixture worktree failed' }
     $null = New-Item -ItemType Directory -Path $other, "$repo/src", "$linked/src"
-    $custom = 'models.project.json'
+    $custom = 'models.testset.json'
     Save-Config $custom
     Fresh | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $root $custom)
     $trial = @{ version=1; roles=@{}; sameVendorFallback=@('review','review-high-risk')
@@ -92,7 +92,46 @@ try {
 
     $d = Fresh; Save $d
     Run @('-Json')
-    Check 'preferred and JSON fields' ($code -eq 0 -and $result.Role -eq 'review' -and $result.Provider -eq 'codex' -and $result.Model -eq 'gpt-6.1-sol' -and $result.Vendor -eq 'openai' -and $result.Effort -eq 'high' -and $result.EffortOption -eq 'reasoningEffort' -and $result.Skipped -is [array] -and $result.Skipped.Count -eq 0)
+    Check 'preferred and JSON fields' ($code -eq 0 -and $result.Role -eq 'review' -and $result.Provider -eq 'codex' -and $result.Model -eq 'gpt-6.1-sol' -and $result.Vendor -eq 'openai' -and $result.Effort -eq 'high' -and $result.EffortOption -eq 'reasoningEffort' -and $result.Parallel -ceq 'off' -and $result.Skipped -is [array] -and $result.Skipped.Count -eq 0)
+    Run
+    Check 'missing parallel defaults off and omits text line' ($code -eq 0 -and $output -eq 'codex gpt-6.1-sol high')
+    $d.parallel = 'off'; Save $d
+    Run @('-Json')
+    Check 'explicit parallel off in JSON' ($code -eq 0 -and $result.Parallel -ceq 'off')
+    Run
+    Check 'explicit parallel off omits text line' ($code -eq 0 -and $output -eq 'codex gpt-6.1-sol high')
+    $d.parallel = 'active'; Save $d
+    Run @('-Json')
+    Check 'explicit parallel active in JSON' ($code -eq 0 -and $result.Parallel -ceq 'active')
+    Run
+    Check 'explicit parallel active prints text line' ($code -eq 0 -and $output -eq "codex gpt-6.1-sol high`nparallel: active")
+    $d.roles.orchestrate = @(@{ provider='codex'; model='gpt-6.1-sol'; effort='high' })
+    $d.sameVendorFallback = @('review')
+    $d.disabled['gemini-4-argon'] = @{}
+    Save $d
+    Run @('-Role', 'main')
+    Check 'parallel active follows alias line in text' ($code -eq 0 -and $output -eq "codex gpt-6.1-sol high`nalias: main -> orchestrate`nparallel: active")
+    Run @('-Writer', 'gpt-6.1-sol')
+    Check 'parallel active precedes fallback and skipped lines in text' ($code -eq 0 -and $output -match '^codex gpt-6.1-sol high\nparallel: active\nfallback: same vendor\nskipped:')
+    foreach ($invalid in @($null, $true, $false, 1, @('active'), @{}, '', '   ', 'on', 'ACTIVE', 'OFF', ' active ', "active`u{200b}", "off`u{200b}", '2026-12-19')) {
+        $d = Fresh; $d.parallel = $invalid; Save $d; Run
+        Check "invalid parallel exits 2 ($invalid)" ($code -eq 2 -and $output -match 'parallel')
+    }
+    $d = Fresh; $d.roles.review = @(); $d.parallel = 'invalid'; Save $d; Run
+    Check 'invalid parallel rejected before empty candidate check' ($code -eq 2 -and $output -match 'parallel')
+    $raw = '{"version":1,"parallel":"active","Parallel":"off","roles":{"review":[]}}'
+    Set-Content -LiteralPath $table -Value $raw -Encoding utf8NoBOM
+    Run
+    Check 'case variant duplicate parallel keys rejected' ($code -eq 2 -and $output -match '重复键.*parallel')
+    $customData = Fresh; $customData.parallel = 'active'
+    $customData | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $root $custom)
+    Save-Config $custom
+    Save (Fresh)
+    Query-Config $linked
+    Check 'project custom table exposes active parallel via Config' ($code -eq 0 -and $result.Parallel -ceq 'active')
+    Query-Config $other
+    Check 'default table without parallel stays off via Config' ($code -eq 0 -and $result.Parallel -ceq 'off')
+    $d = Fresh; Save $d
     $d.disabled['gpt-6.1-sol'] = @{ until = '2026-11-20'; reason = '维护' }; Save $d
     Run @('-Json')
     Check 'until inclusive selects fallback' ($code -eq 0 -and $result.Model -eq 'gemini-4-argon' -and $result.EffortOption -ceq 'thought_level' -and $result.Skipped[0].Model -eq 'gpt-6.1-sol' -and $result.Skipped[0].Reason -match '停用')
@@ -188,7 +227,33 @@ try {
     }
     $d = Fresh; $d.roles.other = $d.roles.review; Save $d; Run @('-Json')
     Check 'model shared across roles allowed' ($code -eq 0)
-    Run @('-Role', 'unknown'); Check 'unknown role' ($code -eq 2 -and $output -match '未知角色')
+    Run @('-Role', 'unknown'); Check 'unknown role lists guide and valid roles' ($code -eq 2 -and $output -match '未知角色' -and $output -match '-Role orchestrate' -and $output -match 'review：')
+    # 角色别名映射与报错指路
+    $d = Fresh
+    $d.roles.orchestrate = @(@{ provider='custom-agy'; model='gemini-4-neon'; effort='high' })
+    $d.roles['build-backend'] = @(@{ provider='codex'; model='gpt-6.3-astra'; effort='high' })
+    $d.roles['custom-role'] = @(@{ provider='codex'; model='gpt-6.3-astra'; effort='medium' })
+    $d.providerDrivers = @{ 'custom-agy' = 'antigravity' }
+    $d.sameVendorFallback = @('review')
+    $d.optionOverrides = @(@{ role='review'; options=@{ serviceTier='default' } })
+    Save $d
+    foreach ($alias in 'main', 'lead', 'session', 'MAIN') {
+        Run @('-Role', $alias, '-Json')
+        Check "alias $alias maps to orchestrate in JSON" ($code -eq 0 -and $result.Role -eq 'orchestrate' -and $result.AliasFrom -eq $alias -and $result.Model -eq 'gemini-4-neon')
+    }
+    Run @('-Role', 'main')
+    Check 'alias text output marks source' ($code -eq 0 -and $output -match '^custom-agy gemini-4-neon high\nalias: main -> orchestrate')
+    Run @('-Role', 'visual-review', '-Writer', 'gpt-6.1-sol', '-Json')
+    Check 'visual alias maps to review with cross-vendor and role override' ($code -eq 0 -and $result.Role -eq 'review' -and $result.AliasFrom -eq 'visual-review' -and $result.Model -eq 'gemini-4-argon' -and $result.Options.serviceTier -eq 'default')
+    Run @('-Role', 'unknown-xyz')
+    Check 'unknown role error lists all roles including custom role' ($code -eq 2 -and $output -match 'orchestrate：' -and $output -match 'build-backend：' -and $output -match '- custom-role')
+    $d.roles.main = @(@{ provider='codex'; model='gpt-6.3-astra'; effort='low' })
+    Save $d
+    Run @('-Role', 'main', '-Json')
+    Check 'explicit table role wins over built-in alias' ($code -eq 0 -and $result.Role -eq 'main' -and $null -eq $result.AliasFrom -and $result.Model -eq 'gpt-6.3-astra')
+    Save (Fresh)
+    Run @('-Role', 'main')
+    Check 'alias whose target role is missing in table fails clearly with guidance' ($code -eq 2 -and $output -match '别名 main 映射到 orchestrate' -and $output -match '-Role orchestrate' -and $output -match 'review：')
     foreach ($field in 'provider','model','effort') {
         $d = Fresh; $d.roles.review[1].Remove($field); Save $d; Run
         Check "missing $field even in fallback" ($code -eq 2 -and $output -match $field)
@@ -371,7 +436,7 @@ try {
     Check 'Today and Now are mutually exclusive' ($code -eq 2 -and $output -match '不能同时指定')
     $example = Join-Path $PSScriptRoot '../skills/ai-dev-flow/templates/models.example.json'
     Run @('-Role', 'build-backend', '-Table', $example, '-Now', '2026-12-02T07:59+08:00', '-Json')
-    Check 'template is valid and demonstrates the timed override' ($code -eq 0 -and $result.Options.serviceTier -ceq 'priority' -and $result.ActiveOverrides.Count -eq 1)
+    Check 'template is valid and demonstrates parallel switch and timed override' ($code -eq 0 -and $result.Parallel -ceq 'active' -and $result.Options.serviceTier -ceq 'priority' -and $result.ActiveOverrides.Count -eq 1)
 
     Save @{ version=1 }; Run; Check 'missing roles' ($code -eq 2 -and $output -match 'roles')
     Set-Content -LiteralPath $table -Value '{broken'; Run; Check 'bad JSON' ($code -eq 2 -and $output -match '读取模型设置表失败')

@@ -1,4 +1,4 @@
-[CmdletBinding(PositionalBinding = $false)]
+﻿[CmdletBinding(PositionalBinding = $false)]
 param(
     [string]$Role,
     [string]$Writer,
@@ -9,6 +9,8 @@ param(
     [switch]$Json
 )
 # 只读模型设置表，跨厂商优先；仅表中明确允许的角色可回退同厂商。
+# 支持常见误猜角色别名（如 main/lead/session -> orchestrate），未知角色报错时列出全部有效角色及用途。
+# 支持可选顶层字段 parallel（"active"/"off"，缺省 "off"），-Json 输出 Parallel，纯文本在 active 时输出 parallel: active。
 # -Table 直接指定表；-Config 按当前仓库选 modelTable，默认同目录 models.json。
 # -Today 与 -Now 仅供测试且互斥；退出码 0 成功，2 参数或表格式错误，3 无可用候选。
 $ErrorActionPreference = 'Stop'
@@ -146,6 +148,16 @@ try {
 } catch { Fail "读取模型设置表失败：$($_.Exception.Message)" }
 if ($data -isnot [Collections.IDictionary] -or $data.roles -isnot [Collections.IDictionary]) { Fail '表缺少 roles 对象' }
 if ($data.version -ne 1) { Fail '表 version 必须为 1' }
+$parallel = 'off'
+if ($data.Contains('parallel')) {
+    $rawParallel = $data['parallel']
+    if ($rawParallel -isnot [string] -or
+        (-not [string]::Equals($rawParallel, 'active', [StringComparison]::Ordinal) -and
+         -not [string]::Equals($rawParallel, 'off', [StringComparison]::Ordinal))) {
+        Fail 'parallel 必须是 "active" 或 "off"'
+    }
+    $parallel = $rawParallel
+}
 $driverOptions = @{
     antigravity = 'thought_level'
     codex = 'reasoningEffort'
@@ -265,14 +277,71 @@ if ($data.Contains('disabled')) {
         $disabled[$model] = @{ Until = $until; Reason = $entry.reason }
     }
 }
+$roleAliases = [Collections.Generic.Dictionary[string,string]]::new([StringComparer]::OrdinalIgnoreCase)
+foreach ($pair in @(
+    @('main', 'orchestrate'),
+    @('lead', 'orchestrate'),
+    @('session', 'orchestrate'),
+    @('coordinator', 'orchestrate'),
+    @('planner', 'orchestrate'),
+    @('default', 'orchestrate'),
+    @('orchestrator', 'orchestrate'),
+    @('backend', 'build-backend'),
+    @('build', 'build-backend'),
+    @('dev', 'build-backend'),
+    @('coder', 'build-backend'),
+    @('worker', 'build-backend'),
+    @('frontend', 'build-frontend'),
+    @('ui', 'build-frontend'),
+    @('web', 'build-frontend'),
+    @('visual', 'review'),
+    @('visual-review', 'review'),
+    @('ui-review', 'review'),
+    @('high-risk', 'review-high-risk'),
+    @('review-high', 'review-high-risk')
+)) { $roleAliases[$pair[0]] = $pair[1] }
+$roleHints = [ordered]@{
+    'orchestrate'      = '新开项目主会话、统筹规划与收口（固定用此角色）'
+    'build-backend'    = '后端、算法、脚本与测试开发'
+    'build-frontend'   = '前端页面与交互实现'
+    'mechanical'       = '低风险机械批处理与重复改动'
+    'review'           = '常规业务/前端/视觉挑刺独立审查（必传 -Writer）'
+    'review-high-risk' = '安全/关口/验证门禁/规则文档高危独立审查（必传 -Writer）'
+    'council'          = '多模型会审席位'
+}
 $roleKey = @($data.roles.Keys | Where-Object { [string]::Equals($_, $Role, [StringComparison]::OrdinalIgnoreCase) })
-if (-not $roleKey.Count) { Fail "未知角色：$Role" }
+$aliasFrom = $null
+$aliasTarget = $null
+if (-not $roleKey.Count -and $roleAliases.ContainsKey($Role)) {
+    $aliasTarget = $roleAliases[$Role]
+    $roleKey = @($data.roles.Keys | Where-Object { [string]::Equals($_, $aliasTarget, [StringComparison]::OrdinalIgnoreCase) })
+    if ($roleKey.Count) { $aliasFrom = $Role }
+}
+if (-not $roleKey.Count) {
+    $roleLines = [Collections.Generic.List[string]]::new()
+    $listed = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    foreach ($known in $roleHints.Keys) {
+        $hit = @($data.roles.Keys | Where-Object { [string]::Equals($_, $known, [StringComparison]::OrdinalIgnoreCase) })
+        if ($hit.Count) {
+            $null = $listed.Add($hit[0])
+            $roleLines.Add("  - $($hit[0])：$($roleHints[$known])")
+        }
+    }
+    foreach ($k in ($data.roles.Keys | Sort-Object)) {
+        if ($listed.Add($k)) { $roleLines.Add("  - $k") }
+    }
+    $aliasNote = if ($aliasTarget) { "（别名 $Role 映射到 $aliasTarget，但当前表未配置该角色）" } else { '' }
+    $guide = "未知角色：$Role$aliasNote；新开项目主会话固定用 -Role orchestrate"
+    if ($roleLines.Count) { $guide += "`n当前表有效角色：`n" + ($roleLines -join "`n") }
+    Fail $guide
+}
+[string]$effectiveRole = $roleKey[0]
 $writerVendor = if ($Writer) {
     Get-Vendor $Writer
 } else { $null }
 $skipped = [Collections.Generic.List[object]]::new()
 $selected = $null
-foreach ($c in $data.roles[$roleKey[0]]) {
+foreach ($c in $data.roles[$effectiveRole]) {
     $reasons = [Collections.Generic.List[string]]::new()
     if ($disabled.ContainsKey($c.model)) {
         $d = $disabled[$c.model]
@@ -292,8 +361,8 @@ foreach ($c in $data.roles[$roleKey[0]]) {
     break
 }
 $sameVendorFallback = $false
-if ($null -eq $selected -and $Writer -and $data.sameVendorFallback -contains $Role) {
-    foreach ($c in $data.roles[$roleKey[0]]) {
+if ($null -eq $selected -and $Writer -and $data.sameVendorFallback -contains $effectiveRole) {
+    foreach ($c in $data.roles[$effectiveRole]) {
         if ($disabled.ContainsKey($c.model)) {
             $d = $disabled[$c.model]
             if ($null -eq $d.Until -or $todayDate -le $d.Until) { continue }
@@ -305,7 +374,7 @@ if ($null -eq $selected -and $Writer -and $data.sameVendorFallback -contains $Ro
 }
 if ($null -eq $selected) {
     $details = @($skipped | ForEach-Object { "skipped: $($_.Model) $($_.Reason)" })
-    Write-Error ("models.ps1: 角色 $Role 无可用候选" + $(if ($details.Count) { "`n" + ($details -join "`n") } else { '（候选列表为空）' })) -ErrorAction Continue
+    Write-Error ("models.ps1: 角色 $effectiveRole 无可用候选" + $(if ($details.Count) { "`n" + ($details -join "`n") } else { '（候选列表为空）' })) -ErrorAction Continue
     exit 3
 }
 $option = $selected.effortOption
@@ -315,7 +384,7 @@ if ($option) { $options[$option] = $effectiveEffort }
 if ($selected.Contains('options')) {
     foreach ($key in $selected.options.psbase.Keys) { $options[$key] = $selected.options[$key] }
 }
-$selectedFields = @{ provider = $selected.provider; model = $selected.model; role = $Role }
+$selectedFields = @{ provider = $selected.provider; model = $selected.model; role = $effectiveRole }
 $activeOverrides = [Collections.Generic.List[object]]::new()
 foreach ($rule in $optionOverrides) {
     if ($null -ne $rule.Expires -and -not ($nowTime -lt $rule.Expires)) { continue }
@@ -330,9 +399,10 @@ foreach ($rule in $optionOverrides) {
     $activeOverrides.Add([ordered]@{ Until = $rule.Until; Reason = $rule.Reason; Options = $rule.Options })
 }
 if ($Json) {
+    [string]$outRole = if ($aliasFrom) { $effectiveRole } else { $Role }
     $result = [ordered]@{
-        Role = $Role; Provider = $selected.provider; Model = $selected.model; Vendor = $selected.vendor
-        Effort = $effectiveEffort; EffortOption = $option; SameVendorFallback = $sameVendorFallback
+        Role = $outRole; AliasFrom = $aliasFrom; Provider = [string]$selected.provider; Model = [string]$selected.model; Vendor = [string]$selected.vendor
+        Effort = $effectiveEffort; EffortOption = $option; Parallel = $parallel; SameVendorFallback = $sameVendorFallback
         Skipped = $skipped.ToArray(); Options = $options; ActiveOverrides = $activeOverrides.ToArray()
     }
     # 直接序列化数字的 JsonElement，保留 JSON 数值和原有精度。
@@ -343,6 +413,8 @@ if ($Json) {
     [System.Text.Json.JsonSerializer]::Serialize($result, $result.GetType(), $jsonSettings)
 } else {
     "$($selected.provider) $($selected.model) $effectiveEffort"
+    if ($aliasFrom) { "alias: $aliasFrom -> $effectiveRole" }
+    if ([string]::Equals($parallel, 'active', [StringComparison]::Ordinal)) { 'parallel: active' }
     if ($sameVendorFallback) { 'fallback: same vendor' }
     if ($options.psbase.Count -gt [int][bool]$option -or $activeOverrides.Count) {
         "options: $(Format-Options $options)"

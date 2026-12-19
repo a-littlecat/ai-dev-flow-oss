@@ -1,4 +1,4 @@
-param([string]$Script = (Join-Path $PSScriptRoot '../skills/ai-dev-flow/scripts/archive-requests.ps1'))
+﻿param([string]$Script = (Join-Path $PSScriptRoot '../skills/ai-dev-flow/scripts/archive-requests.ps1'))
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
 $Script = (Resolve-Path -LiteralPath $Script).ProviderPath
@@ -61,7 +61,7 @@ $sample = Lf @'
 
 - **状态**：原先已转（队列 #3）
 '@
-$header = "# 处理过的请求`n`n从 ``docs/requests.md`` 移来的、已经转进队列或处理完的请求，原文照留，按移来的先后排。``/next`` 开场不读这份，要查当初怎么定的再来搜。`n`n"
+$header = "# 处理过的请求`n`n从 ``docs/requests.md`` 移来的、已经处理完的请求，原文照留，按移来的先后排。日常开工不读这份，要查当初怎么定的再来搜。`n`n"
 $pointer = '处理完的小节移到了 `docs/requests-done.md`，按日期引用在这里找不到的去那里找。'
 
 try {

@@ -1,4 +1,4 @@
-param([string]$Script = (Join-Path $PSScriptRoot '../skills/ai-dev-flow/scripts/cleanup.ps1'), [switch]$Keep)
+﻿param([string]$Script = (Join-Path $PSScriptRoot '../skills/ai-dev-flow/scripts/cleanup.ps1'), [switch]$Keep)
 # cleanup.ps1 的检查：在系统临时目录建一次性仓库，造出各种 worktree 和分支，断言哪些删、哪些不动；退出码 0 才算通过。-Keep 保留临时目录便于查看。
 #   pwsh -NoProfile -File tests/cleanup.tests.ps1
 $ErrorActionPreference = 'Stop'
@@ -79,10 +79,16 @@ try {
     Age (Wt 'untracked')
     # 已合并、干净，但刚开出来：不动（可能有会话正要用）
     $null = G worktree add -q -b fresh (Wt 'fresh')
-    # 刚合并、点名的：不看动静
+    # 刚合并、点名的（含仓库外模拟 ~/.t3/worktrees/<proj>/t3-xxx 嵌套目录）：不看动静直接删，且不删父级目录
     $null = G worktree add -q -b just (Wt 'just')
     WtCommit (Wt 'just') 'just.txt'
     $null = G merge -q --ff-only just
+    $t3Parent = Join-Path $root '.t3/worktrees/proj'
+    $t3Wt = Join-Path $t3Parent 't3-ext-01'
+    $null = New-Item -ItemType Directory -Force -Path $t3Parent
+    $null = G worktree add -q -b ext-t3 $t3Wt
+    WtCommit $t3Wt 'ext.txt'
+    $null = G merge -q --no-ff -m 'merge ext-t3' ext-t3
     # 上锁的：不动
     $null = G worktree add -q -b locked (Wt 'locked')
     Age (Wt 'locked')
@@ -156,12 +162,13 @@ try {
     Check 'dry run: does not try the busy check, it would rename the folder' ($r.Text -match '会删 worktree：occupied')
     Check 'dry run: nothing changed' (((G worktree list --porcelain) -join "`n") -eq $before -and (HasBranch 'merged-plain') -and (HasBranch 'done'))
 
-    $r = Run @('-Branch', 'just')
+    $r = Run @('-Branch', 'just,ext-t3')
     Check 'exit 0 with some kept' ($r.Code -eq 0)
     Check 'merged and clean: worktree and branch removed' (-not (Test-Path -LiteralPath (Wt 'done')) -and -not (HasBranch 'done'))
     Check 'merged branch without a worktree: removed' (-not (HasBranch 'merged-plain'))
     Check 'merged detached worktree: removed' (-not (Test-Path -LiteralPath (Wt 'detached')))
     Check 'named branch: removed even though it just moved' (-not (Test-Path -LiteralPath (Wt 'just')) -and -not (HasBranch 'just'))
+    Check 'external t3-style worktree merged via no-ff: removed while parent dir stays' (-not (Test-Path -LiteralPath $t3Wt) -and -not (HasBranch 'ext-t3') -and (Test-Path -LiteralPath $t3Parent))
     Check 'run that finished: its worktree removed' (-not (Test-Path -LiteralPath (Wt 'finished')) -and -not (HasBranch 'finished'))
     Check 'unmerged worktree and branch: untouched, not even listed' ((Test-Path -LiteralPath (Wt 'unmerged')) -and (HasBranch 'unmerged') -and (HasBranch 'plain-unmerged') -and $r.Text -notmatch 'unmerged')
     Check 'detached off trunk: kept, listed with how to remove' ((Test-Path -LiteralPath (Join-Path (Wt 'rewritten') 'r.txt')) -and $r.Text -match '(?m)留着：分离头 [0-9a-f]{7}（[^）]*wt-rewritten）：分离头，提交不在主干里，多半.*git -C ''[^'']+'' worktree remove ''[^'']*wt-rewritten''$')

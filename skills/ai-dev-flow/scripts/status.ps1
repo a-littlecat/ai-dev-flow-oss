@@ -1,4 +1,4 @@
-[CmdletBinding(PositionalBinding = $false)]
+﻿[CmdletBinding(PositionalBinding = $false)]
 param(
     [string]$Config,
     [string]$Since,
@@ -14,7 +14,8 @@ param(
     [int]$SpeedUpStallHours = 48,
     [int]$VerifyStaleDays = 7
 )
-# 收状态：按总览仓库的项目清单 projects.json，列出每个项目的事实——主干新提交、未复盘的提交（只改队列文件和它的搁置文件的不算）、队列各状态的项数和待用户项、
+# 收状态：按总览仓库的项目清单 projects.json，列出每个项目的核心事实——主干最新提交、主工作区是否偏离主干、
+# 已合并未删分支与 worktree 堆积、未处理跨项目请求；docs/queue.md 为可选（不存在不报错），旧 trunk* 配置字段静默忽略兼容。
 # 在总览仓库里任意目录运行，或用 -Config 指定清单（默认 <仓库>/projects.json）。
 #   默认      推进中的项目全量；维护中的只列提交数、队列和待用户项；暂停的只列名字
 #   -Since    新提交从这个时间算（git 的写法：'24 hours ago'、'2026-10-30'）；不给就从上次 -Mark 记下的位置算，没有记录按 24 小时
@@ -24,7 +25,7 @@ param(
 #   -Mark     把各项目当前的主干位置记为下次的起点（周会时用），记在 <清单所在目录>/.agents/status-marks.json
 #   -Json     输出 JSON
 #   -StaleMinutes  推进中的项目有"在做"的项、最后活动又早于这么多分钟前，提示"可能停滞"（默认 60）
-#   -SlowVerifyMinutes  快检超过这么多分钟算太慢（默认 10，harness.md 第 2 节）；项目 AGENTS.md 写"快检提速阈值：<分钟> 分钟"的以项目为准
+#   -SlowVerifyMinutes  快检超过这么多分钟算太慢（默认 10）；项目 AGENTS.md 写"快检提速阈值：<分钟> 分钟"的以项目为准
 #   -SpeedUpStallHours  快检超过阈值、队列里有提速项，提速项却这么多小时没有提交提到它，照样提醒（默认 48）
 #   -VerifyStaleDays    .agents/verify-last.json 的 date 早于这么多天前，算快检用时未知（默认 7）
 #   -IdleHours     推进中的项目有可领的项、没有"在做"的、最后活动又早于这么多小时前，提示"有活没人做"（默认 12），不管有没有待用户项
@@ -33,22 +34,23 @@ param(
 # 可领：状态"待做"、依赖为空或"无"、依赖的编号在本队列里都已"完成"（队列和搁置文件里都找不到的按已完成算，完成的项会删；搁置文件读不出表时不这么算），而且不在搁置文件里；
 #   依赖里写了编号以外的东西（例如别的项目的项）就不算可领。
 # 接下来（Next）：可领的前 3 项；最近完成（Recent）：队列里最后 3 个"完成"的项。
-# 待放行（Pending）：会话自己加、还没人放行的项（skills/next/SKILL.md 第 4 节），不算可领，依赖它的也没满足，文本逐条列出。
-# 全部项（Items，只在 -Json 里）：队列每一项的编号、目标、状态、说明、依赖原文和是否可领（Claimable），供调用方读取。
-# 该升级的教训（LessonsDue）：LESSONS.md 里 Seen 达到 3、又没写"升级："一行的教训（garden.md 第 2 节第 5 步）。
+# 待放行（Pending）：可选队列里会话自发待放行的项，不算可领，依赖它的也没满足，文本逐条列出。
+# 全部项（Items，只在 -Json 里）：可选队列每一项的编号、目标、状态、说明、依赖原文和是否可领（Claimable），供调用方读取。
+# 该升级的教训（LessonsDue）：LESSONS.md 里 Seen 达到 3、又没写"升级："一行的教训。
 # 新决定（Decisions）：docs/decision-log.md 里用户在项目会话做的方向性决定，一行一条：- <YYYY-MM-DD>（<类别>）：<决定> 原话："<用户原话>"。
 #   只列上次 -Mark 那天及以后的（没有标记就是近 7 天），周会拿去和 INTENT.md 对；像决定（列表项，开头是年份或写着"原话："）却认不出的行写成提示。
-# 还没转的请求（Requests）：docs/requests.md 里状态"待转"或没写状态的 ## 小节（portfolio.md 第 7 节）。
+# 未处理跨项目请求（Requests）：docs/requests.md 里状态"待转"或没写状态的 ## 小节。
 # 快检（VerifySeconds、VerifyDate、VerifyLimitMinutes 和提示），只看推进中的项目：
 #   太慢：.agents/verify-last.json 的用时超过阈值，队列里又没有目标写着"快检提速"、还没完成的项；
 #   提速项挂着不动（SpeedUpStalled）：超过阈值、有提速项，提速项却 -SpeedUpStallHours 小时没有提交提到它（"#<编号>"；没有这样的提交就看队列文件里改到它那一行的提交），照样提醒，
 #     写出这段时间用时涨了多少（起点那时的用时取 verify note 里的"快检用时：<秒> 秒"，取不到只写现在的）；
-#   用时未知：没有 verify-last.json、读不出、没写 date 或 date 早于 -VerifyStaleDays 天前，提示让项目把用时接进 dispatch 的记录；
+#   用时未知：没有 verify-last.json、读不出、没写 date 或 date 早于 -VerifyStaleDays 天前，提示让项目补记最近一次验证用时；
 #   超过阈值 2 倍（VerifySlowRed）：只加标记和提示，提示快检太慢，合并照常。
-# 该清理（提示）：已合进主干的分支或 worktree 超过 -CleanupOver 个（land.md 第 6 节）。
+# 该清理（提示）：已合进主干的分支或 worktree 超过 -CleanupOver 个。
 # 死掉的运行（DeadRuns）：.agents/runs 下 7 天内开始、没有 exit.json、进程也不在了、同一分支后来也没再派过的运行。
 # 待用户项的 Hint：状态格超过 300 字的是"过程记录"；没那么长、写着 不急， / 先停 / 先不改 / 本周暂停 / 搁置 / 等（别处）…提出 这类话的是"像搁置"（"等你…""要不要先停"不算；说明 / 备注列只认 先不做 / 先不改 / 本周暂停 / 不主动做）；都写成"提示"。
 # 只读各项目：不 fetch，不改项目里的任何文件；git 不拿可选锁，不刷新项目的索引，不和项目会话的提交抢 index.lock。
+# 进度文档只在检出主干分支时读工作区（含未提交的请求和认领），其他分支和分离头都读主干提交。
 $ErrorActionPreference = 'Stop'
 $env:GIT_OPTIONAL_LOCKS = '0'
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
@@ -76,7 +78,7 @@ if (Test-Path -LiteralPath $marksFile) {
 
 $states = '待做', '在做', '待验证', '待用户', '待放行', '完成', '搁置'
 # 常见的另一种写法归到标准状态。只认这个词单独写或后面紧跟括号：归错会放行依赖、藏掉提示，说不准的（"已完成部分""暂停于安全点""部分已定"）不归，照常提示。
-# 括号里还有半截话的也不归（已合并（到分支，待验证）、暂停（要不要继续））；暂停里写着安全点、接力的是接力（/next 第 3 节当待做），不算搁置。
+# 括号里还有半截话的也不归（已合并（到分支，待验证）、暂停（要不要继续））；暂停里写着安全点、接力的是接力，不算搁置。
 $aliasUnsure = '部分|一半|阶段|到分支|未|待|等你|等您|要不要|[?？]'
 $stateAliases = @(@("^(已合并|已完成)(?=$|[（(])(?!.*($aliasUnsure))", '完成'), @('^进行中(?=$|[（(])', '在做'), @("^暂停(?=$|[（(])(?!.*(安全点|接力|$aliasUnsure))", '搁置'))
 # 待用户项里像"先不做 / 在等别处"的说法。"等你 / 等您 / 等待…"是在问用户，不算；"暂停""不急"单独出现常在问句里（要不要暂停、不急着要），只认带停顿的写法。
@@ -84,6 +86,34 @@ $stateAliases = @(@("^(已合并|已完成)(?=$|[（(])(?!.*($aliasUnsure))", '�
 $shelvedWords = '不急[，,。；;）)]|不急$|(?<!要不要)先停|先不做|先不改|(?<!要不要)先暂停|本周暂停|搁置|不主动做|等(?!你|您|待).{0,40}?(提出|结果|跑通|下来|再开|再做|再定)'
 $noteWords = '先不做|先不改|本周暂停|不主动做'
 $statusOrder = @{ '推进中' = 0; '维护' = 1; '暂停' = 2 }
+
+# 请求状态判定（遵守 docs/code-standards.md 第 1 条）：只有明确完结且不含未完/疑问/追问反例的才算已处理；其余一律按严的一边算未处理，不确定状态附原文提示。
+$reqHandled = '^(?:已转|已处理|已答复|已回复|已完成|完成|不做|不转|不用做|已取消|已归档|已评(?:并已提交)?|已上线|已备案|已替代|已被[^\s，,。；;]{1,30}替代|已关闭|无需处理|通知[，,（(\s]*(?:无需处理|不用做))(?=$|[（(：:，,。.；;\s])'
+$reqUnsure = '进行中|处理中|未完成|未处理|未转|未解决|未落地|未确认|未定|尚未|还没|没解决|没完成|没处理|仍未|暂未|待转|待处理|待办|待确认|待用户|待定|待补|待复|继续待|仍待|还待|等用户|等你|等您|部分|一半|要不要|是否|需不需要|还需要|还需|[?？]'
+$reqExplicitOpen = '^(?:待转|待处理|待办|待确认|待定|进行中|处理中|未处理|未完成|未转)(?=$|[（(：:，,。.；;\s])'
+
+function Split-MarkdownSections([string]$text) {
+    $sections = [Collections.Generic.List[string]]::new()
+    $cur = $null
+    $fence = $null
+    foreach ($line in $text -split '\r\n?|\n') {
+        if (-not $fence -and $line -match '^##\s') {
+            if ($null -ne $cur) { $sections.Add($cur.ToString()) }
+            $cur = [Text.StringBuilder]::new()
+        }
+        $wasFenced = [bool]$fence
+        $isFenceLine = $false
+        if ($line -match '^ {0,3}(`{3,}|~{3,})') {
+            $mark = $Matches[1]
+            if (-not $fence) { $fence = $mark; $isFenceLine = $true }
+            elseif ($mark[0] -eq $fence[0] -and $mark.Length -ge $fence.Length -and $line.Trim() -eq $mark) { $fence = $null; $isFenceLine = $true }
+        }
+        # 仅保留围栏代码块之外的正文用于标题与状态解析，防止代码示例中的“状态：已完成”掩盖真实状态。
+        if ($null -ne $cur -and -not $wasFenced -and -not $isFenceLine) { $null = $cur.AppendLine($line) }
+    }
+    if ($null -ne $cur) { $sections.Add($cur.ToString()) }
+    $sections
+}
 
 function Format-Idle([int]$m) {
     if ($m -lt 60) { "$m 分钟" } elseif ($m -lt 2880) { "$([math]::Floor($m / 60)) 小时" } else { "$([math]::Floor($m / 1440)) 天" }
@@ -99,9 +129,9 @@ function Format-Id([string]$id, [int]$n = 12) { $v = ($id -replace '^#', '').Tri
 
 # 队列：Markdown 表格，表头里有"状态"列、下一行是分隔行；状态格以 待做 / 在做 / 待验证 / 待用户 / 待放行 / 完成 / 搁置 开头，后面可以跟括号说明。
 # 首尾竖线可有可无；代码块里的不算（围栏按 CommonMark：同种字符、不短于开头、整行只有围栏才算结束；表格外缩进 4 格的行算缩进代码）。
-function Read-Queue([string]$file) {
+function Read-Queue([string]$text) {
     $cols = $header = $fence = $null
-    foreach ($line in Get-Content -LiteralPath $file -Encoding UTF8) {
+    foreach ($line in $text -split '\r\n?|\n') {
         if ($fence) {
             $m = [regex]::Match($line, '^ {0,3}(`{3,}|~{3,})\s*$')
             if ($m.Success -and $m.Groups[1].Value[0] -eq $fence[0] -and $m.Groups[1].Value.Length -ge $fence.Length) { $fence = $null }
@@ -141,15 +171,41 @@ function Read-Queue([string]$file) {
 # 搁置文件：和队列同目录，文件名加 -shelved（docs/queue.md → docs/queue-shelved.md）。
 function Get-ShelfPath([string]$queueFile) { [IO.Path]::Combine([IO.Path]::GetDirectoryName($queueFile), [IO.Path]::GetFileNameWithoutExtension($queueFile) + '-shelved' + [IO.Path]::GetExtension($queueFile)) }
 
+# 一次确定整组文档的来源。缺文件不设键，空文件保留空字符串，绝不跨来源补读。
+function Read-ProgressDocs($path, $head, $files, $useWorktree) {
+    $docs = @{}
+    if ($useWorktree) {
+        foreach ($rel in $files) {
+            $file = Join-Path $path $rel
+            if (Test-Path -LiteralPath $file -PathType Leaf) {
+                $docs[$rel] = [string](Get-Content -LiteralPath $file -Raw -Encoding UTF8)
+            }
+        }
+    } else {
+        # 先从同一棵树取出存在的文件及对象号，避免用 git show 的空输出猜文件是否存在。
+        $entries = git -C $path -c core.quotePath=false --literal-pathspecs ls-tree $head -- @files 2>$null
+        if ($LASTEXITCODE) { throw '无法列出主干进度文档' }
+        foreach ($entry in $entries) {
+            if ($entry -notmatch '^\d+ blob ([0-9a-f]+)\t(.+)$') { continue }
+            $oid, $rel = $Matches[1], $Matches[2]
+            $lines = git -C $path cat-file blob $oid 2>$null
+            if ($LASTEXITCODE) { throw "无法读取主干进度文档 $rel" }
+            $docs[$rel] = ($lines -join "`n").TrimStart([char]0xfeff)
+        }
+    }
+    $docs
+}
+
 function Get-ProjectStatus($p) {
     $r = [ordered]@{
         Name = $p.name; Status = $p.status; Priority = $p.priority
         DependsOn = @($p.dependsOn | Where-Object { $_ })
         Trust = $null; Trunk = $null; Head = $null; HeadDate = $null
+        CheckoutBranch = $null; CheckoutHead = $null; OffTrunk = $false
         NewSince = $null; NewCount = 0; NewCommits = @(); Unreviewed = $null
         Queue = $null; Items = @(); Waiting = @(); Pending = @(); Doing = @(); Other = @(); Next = @(); Recent = @(); Digest = $null
         Uncommitted = $null; Untracked = $null; Worktrees = $null; WorktreesMerged = $null; WorktreesDetached = $null; WorktreesMissing = $null; BranchesMerged = $null
-        Lessons = @(); LessonsDue = @(); Requests = @(); Decisions = @(); DeadRuns = @(); VerifySeconds = $null; VerifyDate = $null; VerifyLimitMinutes = $null; VerifySlowRed = $false; SpeedUpStalled = $null; TrunkRed = $null
+        Lessons = @(); LessonsDue = @(); Requests = @(); Decisions = @(); DeadRuns = @(); VerifySeconds = $null; VerifyDate = $null; VerifyLimitMinutes = $null; VerifySlowRed = $false; SpeedUpStalled = $null
         LastActivity = $null; IdleMinutes = $null; Available = $null
         Problems = [Collections.Generic.List[string]]::new()
     }
@@ -160,17 +216,32 @@ function Get-ProjectStatus($p) {
     $null = git -C $path rev-parse --show-toplevel 2>$null
     if ($LASTEXITCODE) { $r.Problems.Add('不是 Git 仓库'); return [pscustomobject]$r }
 
-    $agents = Join-Path $path 'AGENTS.md'
-    if (Test-Path -LiteralPath $agents) {
-        $m = [regex]::Match((Get-Content -LiteralPath $agents -Raw -Encoding UTF8), '信任等级[^L\r\n]{0,8}(L[0-3])')
-        $r.Trust = if ($m.Success) { $m.Groups[1].Value } else { '未写等级' }
-    } else { $r.Trust = '未写等级'; $r.Problems.Add('没有 AGENTS.md') }
-
-    $r.Trunk = if ($p.trunk) { $p.trunk } else { git -C $path rev-parse --abbrev-ref HEAD 2>$null }
-    $head = git -C $path rev-parse --verify --quiet "$($r.Trunk)^{commit}" 2>$null
-    if (-not $head) { $r.Problems.Add("主干分支不存在：$($r.Trunk)"); return [pscustomobject]$r }
+    $r.CheckoutBranch = git -C $path branch --show-current 2>$null
+    if ($LASTEXITCODE) { $r.Problems.Add('无法确定当前检出分支'); return [pscustomobject]$r }
+    $r.CheckoutHead = git -C $path rev-parse --verify --quiet 'HEAD^{commit}' 2>$null
+    $r.Trunk = if ($p.trunk) { $p.trunk } elseif ($r.CheckoutBranch) { $r.CheckoutBranch } else { 'HEAD' }
+    $head = if ($p.trunk) { git -C $path rev-parse --verify --quiet "$($r.Trunk)^{commit}" 2>$null } else { $r.CheckoutHead }
+    if ($LASTEXITCODE -or -not $head) { $r.Problems.Add("主干分支不存在：$($r.Trunk)"); return [pscustomobject]$r }
     $r.Head = $head
     $r.HeadDate = git -C $path log -1 --format=%cd '--date=format:%Y-%m-%d %H:%M' $head
+
+    # 分离头恰在主干提交时不提示，但它的未提交改动也不属于主干。
+    $r.OffTrunk = $r.CheckoutHead -ne $head -or ($r.CheckoutBranch -and $r.CheckoutBranch -cne $r.Trunk)
+    $useWorktree = $r.CheckoutBranch -and -not $r.OffTrunk
+    $queueRel = $(if ($p.queue) { $p.queue } else { 'docs/queue.md' }) -replace '\\', '/' -replace '^(\./)+', ''
+    $shelfRel = (Get-ShelfPath $queueRel) -replace '\\', '/'
+    $files = 'AGENTS.md', 'LESSONS.md', 'docs/requests.md', 'docs/decision-log.md', $queueRel, $shelfRel
+    try { $docs = Read-ProgressDocs $path $head $files $useWorktree }
+    catch { $r.Problems.Add($_.Exception.Message); return [pscustomobject]$r }
+    if ($r.OffTrunk) {
+        $checkout = if ($r.CheckoutBranch) { "分支 $($r.CheckoutBranch)" } elseif ($r.CheckoutHead) { "分离头 $($r.CheckoutHead.Substring(0, 9))" } else { '位置未知' }
+        $r.Problems.Add("当前检出$checkout，与主干 $($r.Trunk) 不一致。进度文档已按主干读取，请及时切回主干")
+    }
+    $agents = $docs['AGENTS.md']
+    if ($null -ne $agents) {
+        $m = [regex]::Match($agents, '信任等级[^L\r\n]{0,8}(L[0-3])')
+        $r.Trust = if ($m.Success) { $m.Groups[1].Value } else { '未写等级' }
+    } else { $r.Trust = '未写等级'; $r.Problems.Add('没有 AGENTS.md') }
 
     $mark = $marks[$p.name]
     $useMark = $false
@@ -185,15 +256,12 @@ function Get-ProjectStatus($p) {
     $r.NewCommits = @(git -C $path log --format='%h %s' @logArgs)
     $r.NewCount = $r.NewCommits.Count
 
-    $lessonsFile = Join-Path $path 'LESSONS.md'
-    if (Test-Path -LiteralPath $lessonsFile) {
-        $text = Get-Content -LiteralPath $lessonsFile -Raw -Encoding UTF8
+    $text = $docs['LESSONS.md']
+    if ($null -ne $text) {
         $m = [regex]::Match($text, 'reviewed-through:\s*([0-9a-fA-F]{4,40})')
         if ($m.Success) {
             # 只改队列文件和它的搁置文件的提交（认领、改状态、搬行）不算：它们占一大半，按总数算会天天触发复盘。
-            $qRel = $(if ($p.queue) { $p.queue } else { 'docs/queue.md' }) -replace '\\', '/'
-            $shelfRel = (Get-ShelfPath $qRel) -replace '\\', '/'
-            $count = git -C $path rev-list --count --full-history "$($m.Groups[1].Value)..$head" -- . ":(exclude)$qRel" ":(exclude)$shelfRel" 2>$null
+            $count = git -C $path rev-list --count --full-history "$($m.Groups[1].Value)..$head" -- . ":(exclude)$queueRel" ":(exclude)$shelfRel" 2>$null
             if ($LASTEXITCODE) { $r.Problems.Add("LESSONS.md 的 reviewed-through 不是有效提交：$($m.Groups[1].Value)") } else { $r.Unreviewed = [int]$count }
         }
         $all = @(foreach ($sec in ($text -split '(?m)^(?=##\s)') | Where-Object { $_ -match '^##\s' }) {
@@ -207,26 +275,33 @@ function Get-ProjectStatus($p) {
         if ($r.LessonsDue) { $r.Problems.Add('教训 Seen 达到 3 还没升级：' + (($r.LessonsDue | ForEach-Object { "$(Short $_.Title 30)（Seen $($_.Seen)）" }) -join '、')) }
     }
 
-    $requestsFile = Join-Path $path 'docs/requests.md'
-    if (Test-Path -LiteralPath $requestsFile) {
-        $text = Get-Content -LiteralPath $requestsFile -Raw -Encoding UTF8
-        $r.Requests = @(foreach ($sec in ($text -split '(?m)^(?=##\s)') | Where-Object { $_ -match '^##\s' }) {
+    $text = $docs['docs/requests.md']
+    if ($null -ne $text) {
+        $r.Requests = @(foreach ($sec in (Split-MarkdownSections $text)) {
             $m = [regex]::Match($sec, '(?m)^\s*(?:[-*]\s*)?\**状态\**\s*[：:]\s*\**\s*(.*?)\s*$')
-            $state = if ($m.Success) { $m.Groups[1].Value } else { '' }
-            if (-not $state -or $state.StartsWith('待转', [StringComparison]::Ordinal)) {
-                [pscustomobject]@{ Title = (($sec -split '\r?\n')[0] -replace '^##\s+', '').Trim(); State = if ($state) { $state } else { '未写状态' } }
+            $state = if ($m.Success) { $m.Groups[1].Value.Trim() } else { '' }
+            $isHandled = $state -and ($state -match $reqHandled) -and ($state -notmatch $reqUnsure)
+            if (-not $isHandled) {
+                $displayState = if ($state) { $state } else { '未写状态' }
+                $uncertain = [bool]($state -and $state -notmatch $reqExplicitOpen)
+                [pscustomobject]@{ Title = (($sec -split '\r?\n')[0] -replace '^##\s+', '').Trim(); State = $displayState; Uncertain = $uncertain }
             }
         })
-        if ($r.Requests) { $r.Problems.Add("还没转进队列的请求 $($r.Requests.Count) 条：" + (($r.Requests | ForEach-Object { Short $_.Title 30 }) -join '、')) }
+        if ($r.Requests) {
+            $reqLabels = @($r.Requests | ForEach-Object {
+                if ($_.Uncertain) { "$(Short $_.Title 30)（状态：$(Short $_.State 24)）" } else { Short $_.Title 30 }
+            })
+            $r.Problems.Add("未处理跨项目请求 $($r.Requests.Count) 条：" + ($reqLabels -join '、'))
+        }
     }
-    $logFile = Join-Path $path 'docs/decision-log.md'
-    if (Test-Path -LiteralPath $logFile) {
+    $logText = $docs['docs/decision-log.md']
+    if ($null -ne $logText) {
         $from = (Get-Date).Date.AddDays(-7)
         $mt = [datetime]::MinValue
         if ($mark -and [datetime]::TryParseExact("$($mark.time)", 'yyyy-MM-dd HH:mm', $null, 'None', [ref]$mt)) { $from = $mt.Date }
         $bad = [Collections.Generic.List[string]]::new()
         $n = 0
-        $r.Decisions = @(foreach ($line in Get-Content -LiteralPath $logFile -Encoding UTF8) {
+        $r.Decisions = @(foreach ($line in $logText -split '\r\n?|\n') {
             $n++
             # 像决定的行（列表项，开头是年份或写着"原话："）都要认得出，认不出就提示，免得写法稍偏就悄悄丢了。
             if ($line -notmatch '^\s*(?:[-*]|\d+\.)\s+(?:\**\s*\d{4}\s*[-/年.]|.*原话\s*[：:])') { continue }
@@ -242,21 +317,19 @@ function Get-ProjectStatus($p) {
 
     $done = @()
     $items = @()
-    $queueRel = if ($p.queue) { $p.queue } else { 'docs/queue.md' }
-    $queueFile = Join-Path $path $queueRel
-    if (Test-Path -LiteralPath $queueFile) {
-        $items = @(Read-Queue $queueFile)
+    if ($docs.ContainsKey($queueRel)) {
+        $items = @(Read-Queue $docs[$queueRel])
         if (-not $items.Count) { $r.Problems.Add("$queueRel 里没有带「状态」列的表") }
-        # 搁置的行放在队列旁的搁置文件里（skills/next/SKILL.md 第 1 节），和主文件一起算：依赖它的照样算没满足，照样列出。
-        # 搁置文件里的项一律不算可领（/next 开工不读它）。它有内容却认不出带状态列的表时，两份都找不到的依赖编号不再按已完成算；
+        # 搁置的行放在队列旁的搁置文件里，和主文件一起算：依赖它的照样算没满足，照样列出。
+        # 搁置文件里的项一律不算可领。它有内容却认不出带状态列的表时，两份都找不到的依赖编号不再按已完成算；
         # 只有表头（最后一项恢复了）是正常的，空文件当作没有。
-        $shelfFile = Get-ShelfPath $queueFile
+        $shelfText = $docs[$shelfRel]
         $shelfBroken = $false
         $shelf = @()
-        if ((Test-Path -LiteralPath $shelfFile) -and "$(Get-Content -LiteralPath $shelfFile -Raw -Encoding UTF8)".Trim()) {
-            $shelfLeaf = Split-Path $shelfFile -Leaf
+        if (-not [string]::IsNullOrWhiteSpace($shelfText)) {
+            $shelfLeaf = Split-Path $shelfRel -Leaf
             $script:queueTableSeen = $false
-            $shelf = @(Read-Queue $shelfFile)
+            $shelf = @(Read-Queue $shelfText)
             if (-not $script:queueTableSeen) { $shelfBroken = $true; $r.Problems.Add("$shelfLeaf 里没有带「状态」列的表：依赖编号两份都找不到的项先不算可领") }
             $notShelved = @($shelf | Where-Object State -ne '搁置')
             if ($notShelved) { $r.Problems.Add("$shelfLeaf 里有不是搁置的项：$(($notShelved | ForEach-Object { if ($_.Id) { Format-Id $_.Id } else { Short $_.Goal 12 } }) -join '、')；移回 $queueRel（在那里不算可领）") }
@@ -268,7 +341,7 @@ function Get-ProjectStatus($p) {
         $counts = [ordered]@{}
         foreach ($s in $states + '其他') { $counts[$s] = @($items | Where-Object State -eq $s).Count }
         $r.Queue = $counts
-        # 待用户只写现在要定的（skills/next/SKILL.md 第 5 节）。状态格很长的多半是过程记录；短的里写着先不做、在等别处的，多半该是搁置。
+        # 待用户只写现在要定的。状态格很长的多半是过程记录；短的里写着先不做、在等别处的，多半该是搁置。
         foreach ($w in @($items | Where-Object State -eq '待用户')) {
             $hint = if ($w.Detail.Length -gt 300) { '过程记录' } elseif ($w.Detail.Trim() -match $shelvedWords -or "$($w.Note)" -match $noteWords) { '像搁置' } else { '' }
             $w | Add-Member -NotePropertyName Hint -NotePropertyValue $hint
@@ -284,7 +357,7 @@ function Get-ProjectStatus($p) {
         $other = @($items | Where-Object State -eq '其他')
         $r.Other = $other
         if ($other) { $r.Problems.Add("队列里状态认不出的项：" + (($other | ForEach-Object { "$(if ($_.Id) { (Format-Id $_.Id) } else { Short $_.Goal 12 })（$(Short $_.Detail 20)）" }) -join '、')) }
-        # 完成的项没人再回，不用编号；其余的没有编号就没法用 /next #n 点名。
+        # 完成的项没人再回，不用编号；其余的没有编号就没法按编号引用。
         $noId = @($items | Where-Object { -not (Format-Id $_.Id) -and $_.State -ne '完成' })
         if ($noId) { $r.Problems.Add("队列里没有编号的项：" + (($noId | ForEach-Object { if ($_.Goal) { Short $_.Goal 20 } else { '未命名' } }) -join '、')) }
         $done = @($items | Where-Object State -eq '完成' | ForEach-Object { $_.Id -replace '^#', '' })
@@ -305,12 +378,11 @@ function Get-ProjectStatus($p) {
         })
         $r.Next = @($availItems | Select-Object -First 3)
         $r.Recent = @($items | Where-Object State -eq '完成' | Select-Object -Last 3)
-    } else { $r.Problems.Add("没有队列文件 $queueRel") }
+    }
     $verifyFile = Join-Path $path '.agents/verify-last.json'
     $limit = $SlowVerifyMinutes
-    $agentsFile = Join-Path $path 'AGENTS.md'
-    if (Test-Path -LiteralPath $agentsFile) {
-        $lm = [regex]::Match((Get-Content -LiteralPath $agentsFile -Raw -Encoding UTF8), '快检提速阈值\**[：:]\s*\**\s*(\d+)\s*分钟')
+    if ($null -ne $agents) {
+        $lm = [regex]::Match($agents, '快检提速阈值\**[：:]\s*\**\s*(\d+)\s*分钟')
         if ($lm.Success) { $limit = [int]$lm.Groups[1].Value }
     }
     $r.VerifyLimitMinutes = $limit
@@ -325,17 +397,17 @@ function Get-ProjectStatus($p) {
         elseif (((Get-Date).Date - $vd).TotalDays -gt $VerifyStaleDays) { $unknown = ".agents/verify-last.json 是 $($r.VerifyDate) 的，超过 $VerifyStaleDays 天" }
     } else { $unknown = '没有 .agents/verify-last.json' }
     if ($p.status -eq '推进中') {
-        if ($unknown) { $r.Problems.Add("快检用时未知：$unknown；让项目把快检用时接进 dispatch 的记录（verify note 或审查方回复写`"快检用时：<秒> 秒`"，harness.md 第 2 节）") }
+        if ($unknown) { $r.Problems.Add("快检用时未知：$unknown；请确认最近一次快检结果已写入 .agents/verify-last.json") }
         $mins = if ($null -ne $r.VerifySeconds) { [math]::Round($r.VerifySeconds / 60) }
         $speedUp = @($items | Where-Object { $_.State -ne '完成' -and "$($_.Goal)" -match '快检提速' })
         if ($r.VerifySeconds -gt $limit * 60 -and -not $speedUp) {
-            $r.Problems.Add("快检最近一次用了 $mins 分钟，超过 $limit 分钟，队列里没有快检提速的项：下次 /next 开场自动加（skills/next/SKILL.md 第 1 节）")
+            $r.Problems.Add("快检最近一次用了 $mins 分钟，超过 $limit 分钟，建议安排快检提速")
         }
         # 提速项挂着不动：起点是最近一次提到它编号（"#<编号>"）的提交；没有这样的提交，就用队列文件里改到"快检提速"那一行的最近一次提交。
         if ($r.VerifySeconds -gt $limit * 60 -and $speedUp) {
             $suIds = @($speedUp | ForEach-Object { ($_.Id -replace '^#', '').Trim() } | Where-Object { $_ -match '^\d+$' } | Select-Object -Unique)
             $lastSu = if ($suIds) { git -C $path log --branches -1 -E -i "--grep=#($($suIds -join '|'))([^0-9]|$)" --format=%ct 2>$null | Select-Object -First 1 }
-            if (-not $lastSu) { $lastSu = git -C $path log --branches -1 -G '快检提速' --format=%ct -- $queueRel ((Get-ShelfPath $queueRel) -replace '\\', '/') 2>$null | Select-Object -First 1 }
+            if (-not $lastSu) { $lastSu = git -C $path log --branches -1 -G '快检提速' --format=%ct -- $queueRel $shelfRel 2>$null | Select-Object -First 1 }
             if ($lastSu) {
                 $nowUnix = [DateTimeOffset]::Now.ToUnixTimeSeconds()
                 $suAge = [int][math]::Floor(($nowUnix - [long]$lastSu) / 60)
@@ -364,23 +436,7 @@ function Get-ProjectStatus($p) {
             $r.Problems.Add("快检超过阈值 2 倍：最近一次用了 $mins 分钟，阈值 $limit 分钟；合并照常，提示快检太慢")
         }
     }
-    # 主干全量（trunk-check.ps1 跑、verify-ledger.ps1 记的账）：主干这棵树、trunkVerify 最近一条是红的，标 TrunkRed 并提示，/next 开场先修。
-    # 别的命令（单个测试、审查方带 -Base 的）在这棵树上红了不算；没配 trunkVerify 的项目不看。
-    $ledgerFile = Join-Path $path '.agents/verify-ledger.jsonl'
-    $trunkCmd = [string]$p.trunkVerify
-    $trunkCmds = @($trunkCmd | Where-Object { $_ })
-    if ($trunkCmds.Count -and $p.status -ne '暂停') {
-        $null = git -C $path check-ignore -q .agents/verify-ledger.jsonl 2>$null
-        if ($LASTEXITCODE) { $r.Problems.Add('配了合并后全量（trunkVerify），但 .agents/ 没被 Git 忽略：记不了账，后台不跑（harness.md 第 2 节第 8 条）') }
-    }
-    if ($head -and $trunkCmds.Count -and (Test-Path -LiteralPath $ledgerFile)) {
-        $trunkTree = git -C $path rev-parse "$head^{tree}" 2>$null
-        $lastRec = @(foreach ($l in @(Get-Content -LiteralPath $ledgerFile -Encoding UTF8 -ErrorAction SilentlyContinue)) { $e = try { $l | ConvertFrom-Json -ErrorAction Stop } catch { $null }; if ($e -and $e.tree -eq $trunkTree -and $e.command -in $trunkCmds) { $e } }) | Select-Object -Last 1
-        if ($lastRec -and $lastRec.result -eq 'red') {
-            $r.TrunkRed = [pscustomobject]@{ Commit = "$head".Substring(0, 7); Where = $lastRec.where; Time = $lastRec.time }
-            if ($p.status -ne '暂停') { $r.Problems.Add("主干全量红了：$($r.Trunk) $("$head".Substring(0, 7)) 在 $($lastRec.where) 跑没过（$($lastRec.time)）；下次 /next 开场先修（skills/next/SKILL.md 第 1 节）") }
-        }
-    }
+    # 旧 projects.json 中若仍保留 trunkVerify / trunkSetup / trunkNightWindow 等字段，静默忽略以保持向后兼容。
 
     $digestDir = Join-Path $path '.agents/digest'
     if (Test-Path -LiteralPath $digestDir) {
@@ -411,7 +467,7 @@ function Get-ProjectStatus($p) {
     $r.WorktreesMissing = @($extra | Where-Object { $_.Prunable }).Count
     # 分离头的 head 已在主干里的也算可以清（审查 worktree 多半是这种）。不逐个看干不干净：几十个 worktree 跑 status 太慢，cleanup.ps1 删的时候会看。
     $mergedTrees = $r.WorktreesMerged + @($extra | Where-Object { $_.Detached -and -not $_.Prunable -and $_.Head } | Where-Object { git -C $path merge-base --is-ancestor $_.Head $head 2>$null; -not $LASTEXITCODE }).Count
-    if ($r.BranchesMerged -gt $CleanupOver -or $mergedTrees -gt $CleanupOver) { $r.Problems.Add("已合进主干还没删：分支 $($r.BranchesMerged) 个、worktree $mergedTrees 个，超过 $CleanupOver 个：在项目里运行 cleanup.ps1（land.md 第 6 节）") }
+    if ($r.BranchesMerged -gt $CleanupOver -or $mergedTrees -gt $CleanupOver) { $r.Problems.Add("已合进主干还没删：分支 $($r.BranchesMerged) 个、worktree $mergedTrees 个，超过 $CleanupOver 个：在项目里运行 cleanup.ps1") }
 
     $times = @(git -C $path for-each-ref refs/heads --format='%(committerdate:iso-strict)' | Where-Object { $_ } | ForEach-Object { [datetimeoffset]::Parse($_).LocalDateTime })
     $runs = Join-Path $path '.agents/runs'
@@ -425,10 +481,10 @@ function Get-ProjectStatus($p) {
         }
         # 有活没人做：可领的项摆着、没有会话在做。待用户项再多也照样提示，用户可能以为项目在等自己，其实还有别的能做。
         if ($p.status -eq '推进中' -and $r.Available -and -not ($r.Queue -and $r.Queue['在做']) -and $r.IdleMinutes -ge $IdleHours * 60) {
-            $r.Problems.Add("有活没人做：$($r.Available) 项可领，没有在做的，已 $(Format-Idle $r.IdleMinutes)没有动静；在这个项目发 /next")
+            $r.Problems.Add("有活没人做：$($r.Available) 项可领，没有在做的，已 $(Format-Idle $r.IdleMinutes)没有动静")
         }
     }
-    # 死掉的运行：dispatch.ps1 的运行没有 exit.json，记下的进程也不在了（或进程号已被别的进程复用），多半被杀了。只看 7 天内开始的，更早的没人再管；
+    # 死掉的运行：历史 `.agents/runs` 记录没有 exit.json，记下的进程也不在了（或进程号已被别的进程复用），多半被杀了。只看 7 天内开始的，更早的没人再管；
     # 同一分支后来又派过的（重派、续做、复审）算已接上，不报。
     if (Test-Path -LiteralPath $runs) {
         $metas = @(foreach ($d in Get-ChildItem -LiteralPath $runs -Directory -ErrorAction SilentlyContinue) {
@@ -445,7 +501,7 @@ function Get-ProjectStatus($p) {
             $alive = $proc -and $(try { $gap = ($x.Started - $proc.StartTime).TotalMinutes; $gap -ge -1 -and $gap -le 5 } catch { $true })
             if (-not $alive) { $x.Name }
         })
-        if ($r.DeadRuns) { $r.Problems.Add("派出去的运行死了（没有退出记录，进程也不在）：$(($r.DeadRuns | Select-Object -First 5) -join '、')$(if ($r.DeadRuns.Count -gt 5) { " 等 $($r.DeadRuns.Count) 个" })；用 dispatch.ps1 -List 看") }
+        if ($r.DeadRuns) { $r.Problems.Add("派出去的运行死了（没有退出记录，进程也不在）：$(($r.DeadRuns | Select-Object -First 5) -join '、')$(if ($r.DeadRuns.Count -gt 5) { " 等 $($r.DeadRuns.Count) 个" })；检查 .agents/runs 目录") }
     }
     [pscustomobject]$r
 }
@@ -484,10 +540,19 @@ foreach ($r in $results) {
     $out.Add("## $($head -join ' · ')")
     if ($r.Head) {
         $out.Add("主干 $($r.Trunk) @ $($r.Head.Substring(0, 9))（$($r.HeadDate)）；新提交 $($r.NewCount)（$($r.NewSince)）$(if ($null -ne $r.Unreviewed) { "；未复盘 $($r.Unreviewed)" })")
+        if ($r.OffTrunk) {
+            $chk = if ($r.CheckoutBranch) { "分支 $($r.CheckoutBranch)" } elseif ($r.CheckoutHead) { "分离头 $($r.CheckoutHead.Substring(0, 9))" } else { '位置未知' }
+            $out.Add("检出偏离：当前在 $chk，与主干 $($r.Trunk) 不一致")
+        }
         if (-not $brief) {
             foreach ($c in $r.NewCommits | Select-Object -First 8) { $out.Add("  $(Short $c 100)") }
             if ($r.NewCount -gt 8) { $out.Add("  …另 $($r.NewCount - 8) 条") }
         }
+    }
+    foreach ($req in $r.Requests) { $out.Add("  未处理请求：$(Short $req.Title 80)（$(Short $req.State 40)）") }
+    $hasWorktreeClutter = ($r.Uncommitted -gt 0) -or ($r.Untracked -gt 0) -or ($r.Worktrees -gt 0) -or ($r.BranchesMerged -gt 0)
+    if ($null -ne $r.Worktrees -and (-not $brief -or $hasWorktreeClutter)) {
+        $out.Add("工作区：未提交改动 $($r.Uncommitted) · 未跟踪 $($r.Untracked) · worktree $($r.Worktrees)（分支已合进主干 $($r.WorktreesMerged) · 分离头 $($r.WorktreesDetached) · 目录已不在 $($r.WorktreesMissing)）· 已合进主干的分支 $($r.BranchesMerged)")
     }
     if ($r.Queue) { $out.Add('队列：' + (($r.Queue.GetEnumerator() | Where-Object { $_.Key -notin '其他', '搁置', '待放行' -or $_.Value } | ForEach-Object { "$($_.Key) $($_.Value)" }) -join ' · ') + "；可领 $($r.Available)") }
     if ($r.LastActivity) { $out.Add("最后活动 $($r.LastActivity)（$(Format-Idle $r.IdleMinutes)前）") }
@@ -497,9 +562,6 @@ foreach ($r in $results) {
     if ($r.Digest -and -not $brief) {
         $out.Add("最近摘要 $($r.Digest.Date)")
         foreach ($l in $r.Digest.Lines) { $out.Add("  $(Short $l 120)") }
-    }
-    if ($null -ne $r.Worktrees -and -not $brief) {
-        $out.Add("工作区：未提交改动 $($r.Uncommitted) · 未跟踪 $($r.Untracked) · worktree $($r.Worktrees)（分支已合进主干 $($r.WorktreesMerged) · 分离头 $($r.WorktreesDetached) · 目录已不在 $($r.WorktreesMissing)）· 已合进主干的分支 $($r.BranchesMerged)")
     }
     foreach ($l in $r.Lessons) { $out.Add("  教训 Seen $(if ($null -ne $l.Seen) { $l.Seen } else { '?' })：$(Short $l.Title 80)") }
     foreach ($x in $r.Problems) { $out.Add("提示：$x") }

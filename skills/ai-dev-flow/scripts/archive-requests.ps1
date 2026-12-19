@@ -1,9 +1,9 @@
-[CmdletBinding(PositionalBinding = $false)]
+﻿[CmdletBinding(PositionalBinding = $false)]
 param(
     [string]$Repo = '.',
     [switch]$DryRun
 )
-# 把 docs/requests.md 里处理完的小节整段移到 docs/requests-done.md，主文件只留还要转的，/next 开场只读主文件（skills/next/SKILL.md 第 1 节）。
+# 把 docs/requests.md 里处理完的小节整段移到 docs/requests-done.md，主文件只留未处理项。
 #   -Repo    项目目录，默认当前位置
 #   -DryRun  只说会移哪些，不改文件
 # 只移状态明确处理完的：已转、已处理、已答复、已完成、完成、不做，单独写或后面紧跟括号、标点；后面还写着 待、等用户、未、部分、要不要、问号的不算。
@@ -75,7 +75,7 @@ if (Test-Path -LiteralPath $done) {
     $old = [IO.File]::ReadAllText($done, $utf8)
     $new = if ($old.Trim()) { $old.TrimEnd("`r", "`n") + $nl + $nl + $moved } else { $moved }
 } else {
-    $new = "# 处理过的请求${nl}${nl}从 ``docs/requests.md`` 移来的、已经转进队列或处理完的请求，原文照留，按移来的先后排。``/next`` 开场不读这份，要查当初怎么定的再来搜。${nl}${nl}" + $moved
+    $new = "# 处理过的请求${nl}${nl}从 ``docs/requests.md`` 移来的、已经处理完的请求，原文照留，按移来的先后排。日常开工不读这份，要查当初怎么定的再来搜。${nl}${nl}" + $moved
 }
 $pointer = '处理完的小节移到了 `docs/requests-done.md`，按日期引用在这里找不到的去那里找。'
 $headText = $head.ToString()

@@ -1,5 +1,6 @@
 {
   "version": 1,
+  "parallel": "active",
   "sameVendorFallback": ["review"],
   "roles": {
     "orchestrate": [{"provider":"claudeAgent","model":"claude-opus-5-5","effort":"medium"},{"provider":"codex","model":"gpt-6.2-sol","effort":"high"}],

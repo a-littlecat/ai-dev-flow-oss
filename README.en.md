@@ -4,10 +4,11 @@
 
 `ai-dev-flow` is a development-workflow skill for AI coding agents (Claude Code, Codex, and others). You decide three things only: **direction** (what you want), **taste** (whether results that need a human eye look right), and **one-way doors** (actions that cannot be undone). Building, proving, independent review, merging, and retrospectives are orchestrated by the skill.
 
-Quality rests on machines, not on process or questions:
+Quality rests on machines and script gates, not on heavy process or constant prompting:
 
-- **Targeted verification.** Check results against the exact revision under review. Automated full runs default to one per project per night, with configurable retries.
-- **Risk-tiered independent review.** Choose the reviewer by risk and verify the recorded results. Use a fresh session with the same vendor only when explicitly allowed and no other vendor is available.
+- **Conversation-driven flow with targeted verification.** Daily work runs directly from natural language without `/next` loops or mandatory queue upkeep. Pre-merge runs targeted checks with verifiable same-tree receipts; full regression runs are triggered directly via each project's own verify command before major releases or shared-base changes.
+- **Risk-tiered independent review & active parallelism.** Single low-risk changes run directly and self-verify while non-conflicting multi-item work fans out in parallel when the central model table sets `"parallel": "active"` (surfaced directly by `models.ps1`). Routine business/frontend/algorithm work uses a 1-round medium review plus targeted recheck, while security/gate/verify/rule changes use up to 2-round high-tier review. Reviewers verify same-tree test receipts instead of re-running costly tests, R1 fixes blocking issues only, and visual reviews route through `models.ps1` rather than unlisted host built-in subagents. Reviews are cross-vendor by default, falling back to a fresh same-vendor session only when explicitly allowed via `sameVendorFallback` and no other vendor is available.
+- **Single merge-and-cleanup gate (`scripts/land.ps1`).** Every merge into trunk goes through `land.ps1`, verifying a clean trunk checkout (without blocking unrelated untracked files unless paths collide), rebased branch, clean `git diff --check`, and verification/review summaries, then immediately invoking `cleanup.ps1` to remove merged branches and clean worktrees.
 - **On-demand multi-model councils.** Portfolio and project reviews follow [one procedure](skills/ai-dev-flow/reference.md) in section 2. Recommendations cite evidence and are checked against later outcomes.
 - **Stop when the premise breaks.** When measured numbers show the approach does not work, the agent notifies you instead of piling on patches.
 
@@ -25,7 +26,7 @@ Trust levels live in the project's `AGENTS.md`: L0 asks you every time (default)
 
 The agent comes to you only for: a one-way door, a result you need to look at, a direction choice, being stuck, or measured results that break the premise. Questions are batched into one message, each with a recommended answer.
 
-Daily use is one command: `/next` works through the project queue (`docs/queue.md`) item by item — build, prove, review, merge — until it needs you, then stops and sends a notification. Answer with `/next #7 <reply>`.
+Daily use is pure natural language: ask for features, fixes, status checks, acceptance prep, retrospectives, or merges directly without maintaining a daily queue.
 
 ## Layout
 
@@ -33,9 +34,8 @@ Daily use is one command: `/next` works through the project queue (`docs/queue.m
 skills/ai-dev-flow/
   SKILL.md               core rules (the only file needed for routine work)
   reference.md           on-demand reference: harness setup, council, retrospectives, multi-project, hosts & scripts
-  templates/             model table example (models.example.json)
-  scripts/               PowerShell helpers (9 active, dispatch.ps1 & launch.ps1 frozen for legacy compatibility)
-skills/next/SKILL.md     /next: work the queue until the user is needed (includes cloud session notes)
+  templates/             model table example (models.example.json) & lean project AGENTS template (project-agents.example.md)
+  scripts/               PowerShell helpers (8 active)
 tests/                   script tests: pwsh -NoProfile -File tests/run-all.ps1
 ```
 
@@ -49,7 +49,7 @@ Tell Claude Code or Codex:
 Install ai-dev-flow following https://github.com/a-littlecat/ai-dev-flow-oss/blob/main/INSTALL.md
 ```
 
-The agent checks your environment, copies the files, links them into Claude Code, and confirms the install. It asks before overwriting anything already there, and asks you once about the optional extras: phone push, permission-prompt notifications, and a background full test run. The steps are in [INSTALL.md](INSTALL.md) if you prefer to install by hand. Use the same sentence to upgrade.
+The agent checks your environment, copies the files, links them into Claude Code, and confirms the install. It asks before overwriting anything already there, and asks you once about the optional extras: phone push and permission-prompt notifications. The steps are in [INSTALL.md](INSTALL.md) if you prefer to install by hand. Use the same sentence to upgrade.
 
 Scripts require Windows and PowerShell 7. The rules themselves are platform-neutral.
 

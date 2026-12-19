@@ -182,6 +182,78 @@ $null = New-Item -ItemType Directory -Force -Path (Split-Path $cfg)
 ) } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $cfg -Encoding utf8NoBOM
 
 try {
+    # 同一个主工作区切换检出位置。主干新增搁置表，旧分支独有自定义队列的搁置表。
+    $repo = Join-Path $root '检出位置'
+    G init -q $repo
+    $null = New-Item -ItemType Directory -Path (Join-Path $repo 'docs')
+    $checkoutCfg = Join-Path $root 'checkout.json'
+    @{ projects = @(
+        @{ name = '默认'; path = $repo; status = '维护'; trunk = 'main' }
+        @{ name = '自定义'; path = $repo; status = '维护'; trunk = 'main'; queue = 'docs\进度 表.md' }
+        @{ name = '空表'; path = $repo; status = '维护'; trunk = 'main'; queue = 'docs/empty.md' }
+        @{ name = '跟随'; path = $repo; status = '维护' }
+    ) } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $checkoutCfg
+    $header = "| # | 目标 | 依赖 | 状态 |`n|---|---|---|---|"
+    $today = Get-Date -Format yyyy-MM-dd
+    "信任等级 L0`n快检提速阈值：2 分钟" | Set-Content -LiteralPath "$repo/AGENTS.md"
+    "## 旧教训`nSeen：1" | Set-Content -LiteralPath "$repo/LESSONS.md"
+    "## 旧请求" | Set-Content -LiteralPath "$repo/docs/requests.md"
+    "- $today（方向）：旧决定 原话：`"旧`"" | Set-Content -LiteralPath "$repo/docs/decision-log.md"
+    "$header`n| 1 | 旧项 | 无 | 在做 |" | Set-Content -LiteralPath "$repo/docs/queue.md"
+    "$header`n| 9 | 旧搁置 | 无 | 搁置 |" | Set-Content -LiteralPath "$repo/docs/进度 表-shelved.md"
+    G -C $repo add -A; G -C $repo commit -q -m old
+    $oldHead = G -C $repo rev-parse HEAD
+    G -C $repo branch old
+    "信任等级 L2`n快检提速阈值：17 分钟" | Set-Content -LiteralPath "$repo/AGENTS.md"
+    "reviewed-through: $oldHead`n## 主干教训`nSeen：3" | Set-Content -LiteralPath "$repo/LESSONS.md"
+    "## 主干请求`n状态：待转" | Set-Content -LiteralPath "$repo/docs/requests.md" -Encoding utf8BOM
+    "- $today（方向）：主干决定 原话：`"新`"" | Set-Content -LiteralPath "$repo/docs/decision-log.md" -Encoding utf8BOM
+    "$header`n| 2 | 主干项 | 9 | 待做 |" | Set-Content -LiteralPath "$repo/docs/queue.md","$repo/docs/进度 表.md" -Encoding utf8BOM
+    "$header`n| 9 | 主干搁置 | 无 | 搁置 |" | Set-Content -LiteralPath "$repo/docs/queue-shelved.md"
+    $null = New-Item -ItemType File -Path "$repo/docs/empty.md"
+    G -C $repo rm -q -- 'docs/进度 表-shelved.md'
+    G -C $repo add -A; G -C $repo commit -q -m progress
+    $mainHead = G -C $repo rev-parse HEAD
+    G -C $repo switch -q old
+    (Get-Item -LiteralPath "$repo/AGENTS.md").LastWriteTime = (Get-Date).AddMinutes(-5)
+    $before = (Get-FileHash -LiteralPath "$repo/.git/index").Hash
+    $views = (pwsh -NoProfile -File $Script -Config $checkoutCfg -Json -Lessons | ConvertFrom-Json).Projects
+    $v = $views | Where-Object Name -eq '默认'
+    Check 'old branch: checkout and trunk identified' ($v.OffTrunk -and $v.CheckoutBranch -eq 'old' -and $v.CheckoutHead -eq $oldHead -and $v.Head -eq $mainHead)
+    Check 'old branch: both AGENTS settings from trunk' ($v.Trust -eq 'L2' -and $v.VerifyLimitMinutes -eq 17)
+    Check 'old branch: lessons from trunk' ($v.Lessons.Title -eq '主干教训' -and $v.LessonsDue.Seen -eq 3 -and $v.Unreviewed -eq 1)
+    Check 'old branch: requests and decisions from trunk' (($v.Requests.Title -join ',') -eq '主干请求' -and ($v.Decisions.Text -join ',') -eq '主干决定')
+    Check 'old branch: trunk shelf blocks claim' (($v.Items.Goal -join ',') -eq '主干项,主干搁置' -and $v.Available -eq 0)
+    $custom = $views | Where-Object Name -eq '自定义'
+    Check 'old branch: custom queue ignores deleted shelf' (($custom.Items.Goal -join ',') -eq '主干项' -and $custom.Available -eq 1)
+    $emptyQueue = $views | Where-Object Name -eq '空表'
+    Check 'old branch: empty trunk file is present' ($emptyQueue.Problems -match '^docs/empty.md 里没有带「状态」列的表')
+    $follow = $views | Where-Object Name -eq '跟随'
+    Check 'no trunk: follows checked out branch' ($follow.Head -eq $oldHead -and $follow.Trunk -eq 'old' -and -not $follow.OffTrunk -and $follow.Items.Goal -eq '旧项')
+    $warning = '当前检出.*old.*主干 main.*进度文档已按主干读取.*切回'
+    Check 'old branch: problem explains source' ($v.Problems -match $warning)
+    $display = pwsh -NoProfile -File $Script -Config $checkoutCfg -Project 默认 | Out-String
+    Check 'old branch: text explains source' ($display -match $warning)
+    Check 'old branch: index unchanged' ((Get-FileHash -LiteralPath "$repo/.git/index").Hash -eq $before)
+
+    G -C $repo switch -q --detach $oldHead
+    $views = (pwsh -NoProfile -File $Script -Config $checkoutCfg -Project '默认,跟随' -Json | ConvertFrom-Json).Projects
+    $v = $views | Where-Object Name -eq '默认'
+    Check 'detached behind: warns and reads trunk' ($v.OffTrunk -and -not $v.CheckoutBranch -and $v.CheckoutHead -eq $oldHead -and $v.Items[0].Goal -eq '主干项' -and ($v.Problems -match "分离头 $($oldHead.Substring(0,7)).*主干 main.*进度文档已按主干读取"))
+    $follow = $views | Where-Object Name -eq '跟随'
+    Check 'no trunk: follows detached HEAD without warning' ($follow.Head -eq $oldHead -and -not $follow.OffTrunk -and -not ($follow.Problems -match '当前检出'))
+    G -C $repo switch -q --detach $mainHead
+    "## 工作区请求`n状态：待转" | Add-Content -LiteralPath "$repo/docs/requests.md"
+    "$header`n| 2 | 刚认领 | 无 | 在做 |" | Set-Content -LiteralPath "$repo/docs/queue.md"
+    $v = (pwsh -NoProfile -File $Script -Config $checkoutCfg -Project 默认 -Json | ConvertFrom-Json).Projects[0]
+    Check 'detached at trunk: ignores local edits without warning' (-not $v.CheckoutBranch -and $v.CheckoutHead -eq $mainHead -and -not $v.OffTrunk -and -not ($v.Problems -match '当前检出') -and ($v.Requests.Title -join ',') -eq '主干请求' -and $v.Items[0].Goal -eq '主干项')
+    G -C $repo switch -q -c same
+    $v = (pwsh -NoProfile -File $Script -Config $checkoutCfg -Project 默认 -Json | ConvertFrom-Json).Projects[0]
+    Check 'other branch at trunk SHA: still warns and ignores edits' ($v.OffTrunk -and ($v.Problems -match '当前检出.*same') -and $v.Items[0].Goal -eq '主干项')
+    G -C $repo switch -q main
+    $v = (pwsh -NoProfile -File $Script -Config $checkoutCfg -Project 默认 -Json | ConvertFrom-Json).Projects[0]
+    Check 'on trunk: reads live requests and claims without warning' ($v.CheckoutBranch -eq 'main' -and -not $v.OffTrunk -and -not ($v.Problems -match '当前检出') -and ($v.Requests.Title -join ',') -eq '主干请求,工作区请求' -and $v.Doing.Goal -eq '刚认领')
+
     (Get-Item -LiteralPath (Join-Path $a '.gitignore')).LastWriteTime = (Get-Date).AddMinutes(-5)
     $run = Join-Path $a '.agents/runs/r1/final.md'
     $null = New-Item -ItemType Directory -Force -Path (Split-Path $run)
@@ -214,7 +286,7 @@ try {
     Check 'chinese subject decoded' ([bool]($pa.NewCommits -match 'c2 中文提交'))
     Check 'lessons with seen' ((($pa.Lessons | ForEach-Object { "$($_.Seen):$($_.Title)" }) -join ';') -eq '2:规则一;1:规则二;3:规则三该升级;4:规则四已交出去')
     Check 'lessons due: seen 3 without an upgrade line, reported' ((($pa.LessonsDue | ForEach-Object { "$($_.Seen):$($_.Title)" }) -join ';') -eq '3:规则三该升级' -and [bool]($pa.Problems -match '^教训 Seen 达到 3 还没升级：规则三该升级（Seen 3）$'))
-    Check 'requests: pending and missing state listed, transferred and handled not' ((($pa.Requests | ForEach-Object { "$($_.Title)=$($_.State)" }) -join ';') -eq '2026-10-31 还没转=待转;2026-11-01 忘了写状态=未写状态' -and [bool]($pa.Problems -match '^还没转进队列的请求 2 条：2026-10-31 还没转、2026-11-01 忘了写状态$'))
+    Check 'requests: pending and missing state listed, transferred and handled not' ((($pa.Requests | ForEach-Object { "$($_.Title)=$($_.State)" }) -join ';') -eq '2026-10-31 还没转=待转;2026-11-01 忘了写状态=未写状态' -and [bool]($pa.Problems -match '^未处理跨项目请求 2 条：2026-10-31 还没转、2026-11-01 忘了写状态$'))
     Check 'latest digest lines' ($pa.Digest.Date -eq '2026-10-31' -and ($pa.Digest.Lines -join ';') -eq '北极星：9（昨天 7）')
     Check 'worktrees' ($pa.Worktrees -eq 3 -and $pa.WorktreesMerged -eq 2 -and $pa.WorktreesDetached -eq 1 -and $pa.WorktreesMissing -eq 1)
     Check 'merged branches exclude trunk' ($pa.BranchesMerged -eq 2)
@@ -225,7 +297,7 @@ try {
     $pg = $j.Projects | Where-Object Name -eq 'gone'
     Check 'missing path reported' ([bool]($pg.Problems | Where-Object { $_ -like '路径不存在*' }))
     $pb = $j.Projects | Where-Object Name -eq 'b'
-    Check 'no queue reported' ([bool]($pb.Problems | Where-Object { $_ -like '没有队列文件*' }))
+    Check 'no queue file is optional and not reported as a problem' ($null -eq $pb.Queue -and -not ($pb.Problems | Where-Object { $_ -like '没有队列文件*' }))
 
     $null = pwsh -NoProfile -File $Script -Config $cfg -Mark
     G -C $a commit -q --allow-empty -m 'after mark'
@@ -270,7 +342,7 @@ try {
     Check 'text available' ($t -match '可领 3')
 
     Check 'no shelved rows: no shelved count in text' ($t -notmatch '搁置')
-    Check 'text hints for lessons due and pending requests' ($t -match '提示：教训 Seen 达到 3 还没升级：规则三该升级' -and $t -match '提示：还没转进队列的请求 2 条')
+    Check 'text hints for lessons due and pending requests' ($t -match '提示：教训 Seen 达到 3 还没升级：规则三该升级' -and $t -match '提示：未处理跨项目请求 2 条' -and $t -match '  未处理请求：2026-10-31 还没转（待转）')
     Check 'all rows numbered: no missing-number hint' (-not ($pa.Problems -match '没有编号'))
 
     $c = Join-Path $root '项目 C'
@@ -368,7 +440,7 @@ try {
     $unknownHint = { param($q) @(@($q.Problems) -match '^快检用时未知') }
     & $stallCfg '推进中'
     $q = & $stallRun
-    Check 'verify unknown: no verify-last.json: hint' ((& $unknownHint $q).Count -eq 1 -and [bool]((& $unknownHint $q) -match '没有 \.agents/verify-last\.json.*dispatch'))
+    Check 'verify unknown: no verify-last.json: hint' ((& $unknownHint $q).Count -eq 1 -and [bool]((& $unknownHint $q) -match '没有 \.agents/verify-last\.json'))
     & $stallRec 1200 $today
     $q = & $stallRun
     Check 'speed-up stalled: item untouched for 5 days: hint with only the current time when no note has one' ((& $stallHint $q).Count -eq 1 -and [bool]((& $stallHint $q) -match '#7 已 5 天没有提交提到它.*取不到.*现在 1200 秒') -and @($q.SpeedUpStalled.Ids) -contains '7' -and $null -eq $q.SpeedUpStalled.FromSeconds)
@@ -615,15 +687,101 @@ try {
     $tDl = pwsh -NoProfile -File $Script -Config (Join-Path $dlHq 'projects.json') | Out-String
     Check 'decisions: text lists them' ($tDl -match "  新决定 $dNew（换路线）改用新识别路线 原话：`"按新路线做`"")
 
-    $watch = Join-Path (Split-Path $Script) 'watch.ps1'
-    $wstate = Join-Path $root 'watch-state.json'
-    $w = pwsh -NoProfile -File $watch -Config $cfg -State $wstate -StaleMinutes 0 -IdleHours 0 -GoalHours 0 -DryRun | Out-String
-    Check 'watch dry run exits zero' ($LASTEXITCODE -eq 0)
-    Check 'watch dry run announces trunk check' ($w -match '会拉起 trunk-check.ps1')
-    Check 'watch dry run sends no notifications' ($w -notmatch 'toast:|bark:|title:')
-    Check 'watch dry run writes no state' (-not (Test-Path $wstate))
-    $w = pwsh -NoProfile -File $watch -NoTrunkCheck -DryRun | Out-String
-    Check 'watch dry run respects NoTrunkCheck' ($LASTEXITCODE -eq 0 -and $w -match '不会拉起 trunk-check.ps1')
+    # 旧 projects.json 中保留的 trunk* 字段静默兼容不报错；维护中项目有堆积分支/worktree 时仍展示工作区堆积。
+    $legacyRepo = Join-Path $root 'legacy-trunk'
+    G init -q $legacyRepo
+    Set-Content -LiteralPath (Join-Path $legacyRepo 'AGENTS.md') -Encoding utf8NoBOM -Value '- **信任等级 L0**'
+    G -C $legacyRepo add -A; G -C $legacyRepo commit -q -m 'init'
+    G -C $legacyRepo branch merged-clutter
+    $null = New-Item -ItemType Directory -Force -Path (Join-Path $legacyRepo '.agents')
+    '{"head":"abc"}' | Set-Content -LiteralPath (Join-Path $legacyRepo '.agents/trunk-red.json') -Encoding utf8NoBOM
+    $cfgLegacy = Join-Path $root 'projects-legacy.json'
+    @{ trunkNightWindow = '03:00-06:00'; projects = @(@{ name = '旧全量字段'; path = $legacyRepo; status = '维护'; trunk = 'main'; trunkVerify = 'pwsh -NoProfile -File scripts/verify.ps1'; trunkSetup = 'echo hi'; trunkTimeoutSeconds = 2700 }) } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $cfgLegacy -Encoding utf8NoBOM
+    $pLeg = (pwsh -NoProfile -File $Script -Config $cfgLegacy -Json | ConvertFrom-Json).Projects[0]
+    $tLeg = pwsh -NoProfile -File $Script -Config $cfgLegacy | Out-String
+    Check 'legacy trunk fields ignored without error and missing queue is optional' ($LASTEXITCODE -eq 0 -and $null -eq $pLeg.Queue -and -not ($pLeg.Problems -match '全量|队列') -and $pLeg.BranchesMerged -eq 1)
+    Check 'maintenance project with merged branch clutter shows workspace line' ($tLeg -match '工作区：.*已合进主干的分支 1')
+
+    # B4 回归：未处理跨项目请求判定（待处理、进行中、含否定/疑问/括号追问反例按严算并附原文；明确已处理与纯无需处理通知排除）
+    $reqRepo = Join-Path $root 'req-states'
+    $null = New-Item -ItemType Directory -Force -Path (Join-Path $reqRepo 'docs')
+    G init -q $reqRepo
+    Set-Content -LiteralPath (Join-Path $reqRepo 'AGENTS.md') -Encoding utf8NoBOM -Value '- **信任等级 L0**'
+    @'
+# 收到的请求
+
+## 2026-11-14 明确待处理
+- **状态**：待处理（应用删块）
+
+## 2026-12-13 明确进行中
+- **状态**：进行中（平面批 1）
+
+## 2026-12-14 明确已处理且含无关否定词
+- **状态**：已处理（2026-12-10，未触碰任何冻结数据）
+
+## 2026-12-14 无需处理通知
+- **状态**：通知，无需处理
+
+## 2026-12-14 需要核对的通知
+- **状态**：通知，需要你们核对门型后再接
+
+## 2026-12-14 已完成部分反例
+- **状态**：已完成第 1、2 项（第 3 项继续待用户授权）
+
+## 2026-12-14 疑问反例
+- **状态**：不做？等用户定
+
+## 2026-12-14 括号追问反例
+- **状态**：已转（#1）；第 2 条待转
+
+## 2026-12-14 未完成反例
+- **状态**：已完成（实为未完成）
+
+## 2026-12-14 混合进行中反例
+- **状态**：已完成（第 1 项）；第 2 项进行中
+
+## 2026-12-14 还没解决反例
+- **状态**：已回复（问题还没解决）
+
+## 2026-12-14 是否还需复核反例
+- **状态**：已处理（是否还需要复核）
+
+## 2026-12-14 代码块示例状态后跟真实待处理
+```markdown
+- **状态**：已完成
+```
+- **状态**：待处理
+
+```markdown
+## 2026-12-14 代码块里的假小节
+- **状态**：待处理
+```
+'@ | Set-Content -LiteralPath (Join-Path $reqRepo 'docs/requests.md') -Encoding utf8NoBOM
+    G -C $reqRepo add -A; G -C $reqRepo commit -q -m 'req states'
+    $cfgReq = Join-Path $root 'projects-req.json'
+    @{ projects = @(@{ name = '请求状态'; path = $reqRepo; status = '推进中'; trunk = 'main' }) } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $cfgReq -Encoding utf8NoBOM
+    $pReq = (pwsh -NoProfile -File $Script -Config $cfgReq -Json | ConvertFrom-Json).Projects[0]
+    $tReq = pwsh -NoProfile -File $Script -Config $cfgReq | Out-String
+    $reqTitles = ($pReq.Requests | ForEach-Object Title) -join '|'
+    Check 'B4 requests include 待处理, 进行中, actionable notice, mixed/negation/question/fenced-example counterexamples; exclude done, no-op notice, fenced headings' (
+        $pReq.Requests.Count -eq 11 -and
+        $reqTitles -match '2026-11-14 明确待处理' -and
+        $reqTitles -match '2026-12-13 明确进行中' -and
+        $reqTitles -match '2026-12-14 需要核对的通知' -and
+        $reqTitles -match '2026-12-14 已完成部分反例' -and
+        $reqTitles -match '2026-12-14 疑问反例' -and
+        $reqTitles -match '2026-12-14 括号追问反例' -and
+        $reqTitles -match '2026-12-14 未完成反例' -and
+        $reqTitles -match '2026-12-14 混合进行中反例' -and
+        $reqTitles -match '2026-12-14 还没解决反例' -and
+        $reqTitles -match '2026-12-14 是否还需复核反例' -and
+        $reqTitles -match '2026-12-14 代码块示例状态后跟真实待处理' -and
+        $reqTitles -notmatch '明确已处理|无需处理通知|代码块里的假小节')
+    Check 'B4 uncertain request states include raw state text in Problems and display' (
+        [bool]($pReq.Problems -match '2026-12-14 疑问反例（状态：不做？等用户定）') -and
+        [bool]($pReq.Problems -match '2026-12-14 需要核对的通知（状态：通知，需要你们核对') -and
+        $tReq -match '未处理请求：2026-11-14 明确待处理（待处理（应用删块））')
+
     $null = pwsh -NoProfile -File $Script -Config (Join-Path $root 'missing.json') 2>&1
     Check 'missing config fails' ($LASTEXITCODE -ne 0)
     $null = pwsh -NoProfile -File $Script -Config $cfg -Project nobody 2>&1
